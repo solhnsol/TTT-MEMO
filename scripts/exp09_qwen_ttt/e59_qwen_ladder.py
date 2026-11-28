@@ -44,7 +44,7 @@ def install():
     def build_world(tokfile,seed,cell,read_apps):
         import gen_facts as G
         from e59_kvpos2 import items2
-        if cell!=U.CELL:return _bw(tokfile,seed,cell,read_apps)
+        if cell!=U.CELL:r_=_bw(tokfile,seed,cell,read_apps);LAST['w']=r_[1];return r_      # other cells keep their own items; the R1 tail still follows e55_run.out_tail_8192 (needs the world for the forbid list)
         enc=G.load_enc(tokfile);refs=G.reference_grams(enc,E.ROOT if hasattr(E,'ROOT') else CB.ROOT);bg=G.default_bg_pool(seed,enc,refs,books=G.cell_books(cell))
         w=G.cell_world(seed,cell,enc,bg,decoys=('names',),read_apps=tuple(read_apps));ch=G.realize(w);ids=[int(x) for x in G.stream_ids(ch)];assert all(len(c['ids'])==1024 for c in ch)
         UX=G.fresh_places(w,enc,4);LAST['w']=w;return enc,w,ids,G.stream_sha(ch),items2(w,UX)
