@@ -37,6 +37,8 @@ def read_loss_positions(chunk):
         if int(x['fact'])<NREAD:a,b=int(x['start']),int(x['end']);m[max(a-1,0):b-1]=True
     return np.flatnonzero(m)
 LAST={};SLIDE=[8*CH]      # E2E sliding_window_size 8192
+# 1369 (11/29): with the 8192-token R1 context the sliding limit drops the BOS / first tokens (Qwen's attention sink) for the probe rows and breaks the Qwen read (U12 s231 ISO1 e64: SQ8 with the limit -0.10, without 0.91, NV7 0.81). Default now: no sliding limit in reads or writes (Qwen's native full attention over the 8-chunk window); the NV7 context (pg1342 7168, the R1 of 1322 / 1334) is read next to SQ8.
+OPT={'slide_read':False,'slide_write':False,'nv7':True}
 def install():
     import torch,e59_qwen_run as E,e59_qwen_hide as QH,e59_hidearms as H,cell_band_ladder as CB,e59_u12 as U
     U.install()
@@ -56,12 +58,14 @@ def install():
         w=LAST.get('w')
         if w is None:return _nt(tok,bos,length) if length else _nt(tok,bos)
         fb=[x['X'] for x in w['facts']+w['ctrl']]+[x['P'] for x in w['facts']]+list(w['unexposed'])+[x['X'] for k_ in ('names','decoy') if k_ in w for x in w[k_]['facts']]+[x['P'] for k_ in ('names','decoy') if k_ in w for x in w[k_]['facts']]
+        nvt,_=WT_.neutral_tail_text();LAST['nv7']=(WT_._pre(bos)+WT_.enc(tok,nvt).ids)[:WT_.JAX_TAIL_LEN]
         text=WT_.squad_text(fb);ids=WT_._pre(bos)+WT_.enc(tok,text).ids;assert len(ids)>=8192;return ids[:8192],text,'squad8192'
     WT_.neutral_tail=neutral_tail;E.WT.neutral_tail=neutral_tail
     import readout as RO_
     _sr=RO_.score_rows
     def score_rows(model,ctx_kv,ctx_len,rows,device,batch=8,pad_id=0):
         """E2E parity (Hans 11/28 23:08 KST): the probe rows see a context key j only if (ctx_len + i) - j < 8192, as the E2E read (sliding window 8192 in every layer); hooks on all decoder layers, removed afterwards"""
+        if not OPT['slide_read']:return _sr(model,ctx_kv,ctx_len,rows,device,batch,pad_id)
         dec,_=E.parts(model);hooks=[]
         def hook(mod,args,kwargs):
             hs=kwargs['hidden_states'] if 'hidden_states' in kwargs else args[0];L=hs.shape[1];qi=(ctx_len+torch.arange(L,device=hs.device))[:,None];kj=torch.arange(ctx_len+L,device=hs.device)[None,:]
@@ -71,11 +75,19 @@ def install():
         finally:
             for h in hooks:h.remove()
     RO_.score_rows=score_rows;E.CB.RO.score_rows=score_rows
+    _ra=E.CB.read_all
+    def read_all(model,ctxs,rows,dev,batch,pad,rd_dtype):
+        """adds the NV7 context next to 'out' (SQ8) in every R1 read and in the W0 read"""
+        if OPT['nv7'] and 'out' in ctxs and LAST.get('nv7'):ctxs=dict(ctxs,nv7=LAST['nv7'])
+        return _ra(model,ctxs,rows,dev,batch,pad,rd_dtype)
+    E.CB.read_all=read_all
     class LadderWriter(QH.HideWriter):
         def __init__(self,model,CH_,win,device,uv,seed,uv_kv=None):super().__init__(model,CH_,win,device,uv,seed);self.uv_kv=uv_kv if uv_kv is not None else KeepNat()
         def allowed(self,L,off,device):
             """the arm keep AND the E2E sliding limit (key j visible to query i only if (off+i) - j < 8 x CH, as the E2E prefix / suffix attention with sliding_window_size 8192)"""
-            a_=super().allowed(L,off,device);qi=(off+torch.arange(L,device=device))[:,None];kj=torch.arange(off+L,device=device)[None,:];return a_&((qi-kj)<8*self.CH)[None,None]
+            a_=super().allowed(L,off,device)
+            if not OPT['slide_write']:return a_
+            qi=(off+torch.arange(L,device=device))[:,None];kj=torch.arange(off+L,device=device)[None,:];return a_&((qi-kj)<8*self.CH)[None,None]
         def forward_kv(self,ids):
             """carried KV of the chunk recorded with uv_kv (KeepNat = natural, KeepD = the D rule) and the sliding limit in all layers (no gradient)"""
             uv0=self.uv;self.uv=self.uv_kv;self._mk=None
@@ -112,7 +124,7 @@ def mask_check(seeds=(231,)):
     """CPU (no model): BOTH == the E2E C0 keep (SAME_U1U2) on U12; the Qwen key-axis mapping of HideWriter.allowed with an 8-chunk cache keeps every E2E column; L2b / D keeps as in E2E"""
     import torch,e59_hidearms as H,e59_u12 as U,e59_qwen_hide as QH,e59_shadow as SH,qwen_runtime as QR
     from e59_kvpos2 import CONDS
-    E=install();WIN=8*CH;tf=QR.tokenizer_file(QR.qwen_snapshot_dir(QR.BASE_ID))
+    E=install();OPT['slide_write']=True;WIN=8*CH;tf=QR.tokenizer_file(QR.qwen_snapshot_dir(QR.BASE_ID))
     for seed in seeds:
         enc,w,ids,sha,items=E.CB.build_world(tf,seed,U.CELL,(8,16,32,64,96,128));ch=w['chunks'];assert len(items)==16 and all(len(it['cands'])==16 for it in items) and all(len(c['ids'])==CH for c in ch);c0=SH.mk_uv(CONDS['C0'],w,seed,lambda *x:None);both=U.uv_for('SAME_U1U2',ch,lambda *x:None);sv=H.uv_for('OTHERONLY',ch,seed,lambda *x:None);sv_e2e=SH.mk_uv(CONDS['SAMEVIS'],w,seed,lambda *x:None)
         for k in (1,8,9,64,127):
@@ -127,7 +139,7 @@ def mask_check(seeds=(231,)):
 def read_check():
     """tiny model, CPU: the patched score_rows equals the full-concatenation reference when every key is within the window, and equals a reference forward on the window-cut context when the window is made small"""
     import torch,qwen_runtime as QR,readout as RO
-    E=install();torch.manual_seed(0);model=QR.tiny_qwen(QR.qwen_snapshot_dir(QR.BASE_ID));dev=torch.device('cpu');model.eval()
+    E=install();OPT['slide_read']=True;torch.manual_seed(0);model=QR.tiny_qwen(QR.qwen_snapshot_dir(QR.BASE_ID));dev=torch.device('cpu');model.eval()
     ctx=list(range(100,400));rows=[(list(range(500,520)),(5,20)),(list(range(600,612)),(3,12))]
     kv,L=RO.encode_context(model,ctx,dev);a_=RO.score_rows(model,kv,L,rows,dev,2,0);ref=[RO.score_full(model,ctx,r,dev) for r in rows];assert max(abs(x-y) for x,y in zip(a_,ref))<1e-3,(a_,ref)
     SLIDE[0]=64;b_=RO.score_rows(model,kv,L,rows,dev,2,0);SLIDE[0]=8*CH;assert max(abs(x-y) for x,y in zip(a_,b_))>1e-4,'a small window must change the scores'
@@ -142,6 +154,7 @@ def selftest():
     assert abs(R['P1s']['steps'][0]['ce']-R['P1d']['steps'][0]['ce'])<1e-5,'chunk 0: P1d = P1s'
     assert abs(R['P1s']['steps'][1]['ce']-R['P1d']['steps'][1]['ce'])>1e-7,'chunk 1: the D carried KV must change the write'
     assert len(json.load(open(td/'o'/'cband_W0_s231.json'))['reads']['1']['out'])==16
+    assert all(len(R[x]['reads']['3']['nv7'])==16 for x in LADDER),'the NV7 context must be read next to SQ8'
     assert R['L2b']['steps'][0]['n_loss_tokens']<R['P1d']['steps'][0]['n_loss_tokens'] and R['L2b']['steps'][0]['kv_rule']=='D' and R['P0s']['steps'][0]['kv_rule']=='natural'
     shutil.rmtree(td,ignore_errors=True);print('e59_qwen_ladder selftest ok (tiny model, U12 Qwen world, 5 arms)')
 if __name__=='__main__':
@@ -149,4 +162,5 @@ if __name__=='__main__':
     elif '--read-check' in sys.argv:read_check()
     elif '--selftest' in sys.argv:selftest()
     else:
-        E=install();import torch;a=E.parser().parse_args();torch.manual_seed(0);E.run(a)
+        E=install();import torch;ap=E.parser();ap.add_argument('--slide-read',type=int,default=0);ap.add_argument('--slide-write',type=int,default=0);ap.add_argument('--no-nv7',action='store_true');a=ap.parse_args()
+        OPT.update(slide_read=bool(a.slide_read),slide_write=bool(a.slide_write),nv7=not a.no_nv7);print('e59_qwen_ladder options',OPT,flush=True);torch.manual_seed(0);E.run(a)
