@@ -34,11 +34,11 @@ def col(arm,e,ctx,key):
 EX=sorted({int(e) for r in R.values() for e in r['reads']})
 print(f'1367 Qwen U12 ladder: seeds {SEEDS}; arms per seed '+' '.join(f'{a}:{sum((a,s) in R for s in SEEDS)}' for a in ARMS)+'; diverged '+str([f'{a}{s}' for (a,s),r in R.items() if r.get('diverged')]))
 PAIRS=[('P1s','P0s'),('P1d','P1s'),('L2b','P1d'),('ISO1','L2b'),('P1d','P0s')]
-for ctx,cn in (('out','R1 SQ8 (SQuAD 8192)'),('nv7','R1 NV7 (pg1342 7168, the 1322 context)'),('in','in-window (last 8 chunks)')):
+for ctx,cn in (('sqs','R1 SQ8 + sliding limit with BOS visible [MAIN, E2E read window]'),('out','R1 SQ8 (SQuAD 8192, no limit)'),('nv7','R1 NV7 (pg1342 7168, the 1322 context)'),('in','in-window (last 8 chunks)')):
     for key,nm in (('bind','matched binding'),('acc','top-1 accuracy'),('fam','familiarity')):
         print(f'== {cn} {nm}: levels')
         for e in EX:print(f'  e{e:3d}: '+' | '.join(f'{a} {tci(col(a,e,ctx,key))}' for a in ARMS))
-        print(f'== {cn} {nm}: neighbour differences (seed-paired)'+(' [MAIN at e128]' if ctx=='out' and key=='bind' else ''))
+        print(f'== {cn} {nm}: neighbour differences (seed-paired)'+(' [MAIN at e128]' if ctx=='sqs' and key=='bind' else ''))
         for e in EX:print(f'  e{e:3d}: '+' | '.join(f'{x}-{y} {tci(col(x,e,ctx,key)-col(y,e,ctx,key))}' for x,y in PAIRS))
 print('== steps: mean fact CE first 8 / last 8 chunks, applied norm')
 for a in ARMS:

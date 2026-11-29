@@ -38,7 +38,9 @@ def read_loss_positions(chunk):
     return np.flatnonzero(m)
 LAST={};SLIDE=[8*CH]      # E2E sliding_window_size 8192
 # 1369 (11/29): with the 8192-token R1 context the sliding limit drops the BOS / first tokens (Qwen's attention sink) for the probe rows and breaks the Qwen read (U12 s231 ISO1 e64: SQ8 with the limit -0.10, without 0.91, NV7 0.81). Default now: no sliding limit in reads or writes (Qwen's native full attention over the 8-chunk window); the NV7 context (pg1342 7168, the R1 of 1322 / 1334) is read next to SQ8.
-OPT={'slide_read':False,'slide_write':False,'nv7':True}
+OPT={'slide_read':False,'slide_write':False,'nv7':True,'sqs':True}
+# 'sqs' (Hans 11/29 13:15 KST "BOS 켜는 조건으로 qwen에서 재현"): the MAIN read condition = SQ8 with the E2E sliding limit for the probe rows but key 0 (BOS, Qwen's attention sink) always visible; read as context 'sqs' next to 'out' (SQ8, no limit) and 'nv7'
+CUR={'mode':None}
 def install():
     import torch,e59_qwen_run as E,e59_qwen_hide as QH,e59_hidearms as H,cell_band_ladder as CB,e59_u12 as U
     U.install()
@@ -65,11 +67,14 @@ def install():
     _sr=RO_.score_rows
     def score_rows(model,ctx_kv,ctx_len,rows,device,batch=8,pad_id=0):
         """E2E parity (Hans 11/28 23:08 KST): the probe rows see a context key j only if (ctx_len + i) - j < 8192, as the E2E read (sliding window 8192 in every layer); hooks on all decoder layers, removed afterwards"""
-        if not OPT['slide_read']:return _sr(model,ctx_kv,ctx_len,rows,device,batch,pad_id)
+        mode=CUR['mode'] or ('slide' if OPT['slide_read'] else None)
+        if mode is None:return _sr(model,ctx_kv,ctx_len,rows,device,batch,pad_id)
         dec,_=E.parts(model);hooks=[]
         def hook(mod,args,kwargs):
             hs=kwargs['hidden_states'] if 'hidden_states' in kwargs else args[0];L=hs.shape[1];qi=(ctx_len+torch.arange(L,device=hs.device))[:,None];kj=torch.arange(ctx_len+L,device=hs.device)[None,:]
-            kwargs=dict(kwargs);kwargs['attention_mask']=((kj<=qi)&((qi-kj)<SLIDE[0]))[None,None];return args,kwargs
+            m_=(kj<=qi)&((qi-kj)<SLIDE[0])
+            if mode=='slide_bos':m_=m_|(kj==0)
+            kwargs=dict(kwargs);kwargs['attention_mask']=m_[None,None];return args,kwargs
         for l in dec.layers:hooks.append(l.self_attn.register_forward_pre_hook(hook,with_kwargs=True))
         try:return _sr(model,ctx_kv,ctx_len,rows,device,batch,pad_id)
         finally:
@@ -79,7 +84,12 @@ def install():
     def read_all(model,ctxs,rows,dev,batch,pad,rd_dtype):
         """adds the NV7 context next to 'out' (SQ8) in every R1 read and in the W0 read"""
         if OPT['nv7'] and 'out' in ctxs and LAST.get('nv7'):ctxs=dict(ctxs,nv7=LAST['nv7'])
-        return _ra(model,ctxs,rows,dev,batch,pad,rd_dtype)
+        res=_ra(model,ctxs,rows,dev,batch,pad,rd_dtype)
+        if OPT['sqs'] and 'out' in ctxs:
+            CUR['mode']='slide_bos'
+            try:res.update(_ra(model,{'sqs':ctxs['out']},rows,dev,batch,pad,rd_dtype))
+            finally:CUR['mode']=None
+        return res
     E.CB.read_all=read_all
     class LadderWriter(QH.HideWriter):
         def __init__(self,model,CH_,win,device,uv,seed,uv_kv=None):super().__init__(model,CH_,win,device,uv,seed);self.uv_kv=uv_kv if uv_kv is not None else KeepNat()
@@ -143,7 +153,9 @@ def read_check():
     ctx=list(range(100,400));rows=[(list(range(500,520)),(5,20)),(list(range(600,612)),(3,12))]
     kv,L=RO.encode_context(model,ctx,dev);a_=RO.score_rows(model,kv,L,rows,dev,2,0);ref=[RO.score_full(model,ctx,r,dev) for r in rows];assert max(abs(x-y) for x,y in zip(a_,ref))<1e-3,(a_,ref)
     SLIDE[0]=64;b_=RO.score_rows(model,kv,L,rows,dev,2,0);SLIDE[0]=8*CH;assert max(abs(x-y) for x,y in zip(a_,b_))>1e-4,'a small window must change the scores'
-    print('e59_qwen_ladder read_check ok: sliding read == full reference inside the window, differs with a small window',[round(x,4) for x in a_],[round(x,4) for x in b_])
+    CUR['mode']='slide_bos';SLIDE[0]=64;c_=RO.score_rows(model,kv,L,rows,dev,2,0);SLIDE[0]=8*CH;d_=RO.score_rows(model,kv,L,rows,dev,2,0);CUR['mode']=None
+    assert max(abs(x-y) for x,y in zip(a_,d_))<1e-3 and max(abs(x-y) for x,y in zip(b_,c_))>1e-5,'slide_bos: = full reference inside the window, != slide when key 0 is outside it'
+    print('e59_qwen_ladder read_check ok (slide, slide_bos): sliding read == full reference inside the window, differs with a small window',[round(x,4) for x in a_],[round(x,4) for x in b_])
 def selftest():
     """tiny Qwen-shaped model on CPU, U12 world with the Qwen tokenizer: every ladder arm runs 3 chunks; chunk 0 of P1s == P1d (nothing carried yet); chunk 1 differs (D carried KV); L2b loss tokens = read-fact positions; ISO1 rows = 16"""
     import json,tempfile,shutil,math,torch
@@ -154,7 +166,7 @@ def selftest():
     assert abs(R['P1s']['steps'][0]['ce']-R['P1d']['steps'][0]['ce'])<1e-5,'chunk 0: P1d = P1s'
     assert abs(R['P1s']['steps'][1]['ce']-R['P1d']['steps'][1]['ce'])>1e-7,'chunk 1: the D carried KV must change the write'
     assert len(json.load(open(td/'o'/'cband_W0_s231.json'))['reads']['1']['out'])==16
-    assert all(len(R[x]['reads']['3']['nv7'])==16 for x in LADDER),'the NV7 context must be read next to SQ8'
+    assert all(len(R[x]['reads']['3']['nv7'])==16 and len(R[x]['reads']['3']['sqs'])==16 for x in LADDER),'the NV7 and sqs contexts must be read next to SQ8'
     assert R['L2b']['steps'][0]['n_loss_tokens']<R['P1d']['steps'][0]['n_loss_tokens'] and R['L2b']['steps'][0]['kv_rule']=='D' and R['P0s']['steps'][0]['kv_rule']=='natural'
     shutil.rmtree(td,ignore_errors=True);print('e59_qwen_ladder selftest ok (tiny model, U12 Qwen world, 5 arms)')
 if __name__=='__main__':
@@ -162,5 +174,5 @@ if __name__=='__main__':
     elif '--read-check' in sys.argv:read_check()
     elif '--selftest' in sys.argv:selftest()
     else:
-        E=install();import torch;ap=E.parser();ap.add_argument('--slide-read',type=int,default=0);ap.add_argument('--slide-write',type=int,default=0);ap.add_argument('--no-nv7',action='store_true');a=ap.parse_args()
-        OPT.update(slide_read=bool(a.slide_read),slide_write=bool(a.slide_write),nv7=not a.no_nv7);print('e59_qwen_ladder options',OPT,flush=True);torch.manual_seed(0);E.run(a)
+        E=install();import torch;ap=E.parser();ap.add_argument('--slide-read',type=int,default=0);ap.add_argument('--slide-write',type=int,default=0);ap.add_argument('--no-nv7',action='store_true');ap.add_argument('--no-sqs',action='store_true');a=ap.parse_args()
+        OPT.update(slide_read=bool(a.slide_read),slide_write=bool(a.slide_write),nv7=not a.no_nv7,sqs=not a.no_sqs);print('e59_qwen_ladder options',OPT,flush=True);torch.manual_seed(0);E.run(a)
