@@ -95,7 +95,7 @@ def run(a):
     for arm,pat in SRC.items():
         p=ROOT/pat.format(seed=seed)
         if not p.exists():lg(f'seed {seed} {arm}: source missing {p}, skipped');continue
-        sj=json.load(open(p));fs=sj['arms'][arm]['reads'][str(a.final_e)]['final_state'];m=rd.load_state(ROOT/fs['_file'],fs['_hash']);t0=time.monotonic();RES['arms'][arm]=evaluate(m);del m
+        sj=json.load(open(p));fs=sj['arms'][arm]['reads'][str(a.final_e)]['final_state'];sf=pathlib.Path(fs['_file']);sf=sf if sf.is_absolute() and sf.exists() else ROOT/(str(sf).split('TTT-MEMO/',1)[-1] if sf.is_absolute() else sf);assert sf.exists(),('state file not found',fs['_file'],sf);m=rd.load_state(sf,fs['_hash']);t0=time.monotonic();RES['arms'][arm]=evaluate(m);del m      # state path: relative (server runs) and absolute pod paths both resolve under ROOT
         lg(f'seed {seed} {arm} ({time.monotonic()-t0:.0f}s):',{h:{k:round(v,3) for k,v in RES['arms'][arm][h]['rates'].items()} for h in RES['arms'][arm] if RES['arms'][arm][h]['rates']})
         json.dump(RES,open(out/f'geneval_s{seed}.json','w'))
     json.dump(RES,open(out/f'geneval_s{seed}.json','w'));lg('wrote',out/f'geneval_s{seed}.json',f'{time.monotonic()-t_all:.0f}s')
