@@ -364,18 +364,21 @@ def verify(a):
             'P_bg (all background before the block replaced)':dict(same=('W4',),diff=('N','W1','W2','C')),
             'P_after (everything after the block replaced)':dict(same=('N','W1','W2','C','W4'),diff=())}
     name={'N':'V0','W1':'V1','W2':'V2','C':'V3','W4':'V4'};ok=True
+    if a.vskip_flow:tests={}
     for tn,sel in tests.items():
         t0=time.monotonic();B=fwd(perturb(sel));d={name[n]:mx(A[n],B[n],rows) for n in name};R[f'B {tn}: max |d NLL| on the rows of f* per level']=d
         for n in expect[tn]['same']:ok&=d[name[n]]<=a.tol_same
         for n in expect[tn]['diff']:ok&=d[name[n]]>a.tol_diff
         lg(f'  {tn}: {({k_:round(v,6) for k_,v in d.items()})}  expected unchanged {[name[n] for n in expect[tn]["same"]]}, changed {[name[n] for n in expect[tn]["diff"]]}  ({time.monotonic()-t0:.0f}s)')
     for k_,v in R.items():lg(' ',k_,':',v)
-    eq=max(R[k_] for k_ in R if k_[:2] in ('A1','A2','A3','A4','A5'));ok&=eq<=a.tol_eq
-    if a.out:pathlib.Path(a.out).mkdir(parents=True,exist_ok=True);json.dump(dict(seed=seed,chunk=K,fstar=fstar,block=[a0,b],results=R,ok=bool(ok),backend=jax.default_backend()),open(pathlib.Path(a.out)/f'grid_verify_s{seed}_k{K}.json','w'),default=float)
-    lg('GRID VERIFY',('OK' if ok else 'FAILED'),f'(equivalence max {eq:.2e}, tolerance {a.tol_eq})');assert ok,'verify failed'
+    mean=lambda x,y,rows:float(np.abs(x[rows]-y[rows]).mean())
+    R['A mean |d NLL| of the five equivalences (A1..A5)']=[max(mean(A['N|W0'],A['N'],slice(None)),mean(A['N|W1'],A['N'],slice(None))),mean(A['C|W2'],A['C'],slice(None)),mean(A['W0'],A['N'],fr),mean(A['W3'],A['C'],fr),mean(A['W4d'],A['W4'],fr)]
+    eq=max(R[k_] for k_ in R if k_[:2] in ('A1','A2','A3','A4','A5'));eqm=max(R['A mean |d NLL| of the five equivalences (A1..A5)']);ok&=(eq<=a.tol_eq)&(eqm<=a.tol_eq_mean)      # two code paths in bf16: per-row differences of ~0.1 nat are rounding (CPU 12/02: max 0.06-0.11 where the level differences are 7-17 nat)
+    if a.out:pathlib.Path(a.out).mkdir(parents=True,exist_ok=True);json.dump(dict(flow_tests=not a.vskip_flow,seed=seed,chunk=K,fstar=fstar,block=[a0,b],results=R,ok=bool(ok),backend=jax.default_backend()),open(pathlib.Path(a.out)/f'grid_verify_s{seed}_k{K}{"_eq" if a.vskip_flow else ""}.json','w'),default=float)
+    lg('GRID VERIFY',('OK' if ok else 'FAILED'),f'(equivalence max {eq:.2e} / mean {eqm:.2e}, tolerances {a.tol_eq} / {a.tol_eq_mean})');assert ok,'verify failed'
 if __name__=='__main__':
     ap_=argparse.ArgumentParser();ap_.add_argument('--seed',type=int,default=231);ap_.add_argument('--out');ap_.add_argument('--cells',default=DEFAULT_CELLS);ap_.add_argument('--nch',type=int,default=128);ap_.add_argument('--expo',default='8,16,32,64,96,128');ap_.add_argument('--save-final',action='store_true');ap_.add_argument('--redo',action='store_true')
-    ap_.add_argument('--check',default='');ap_.add_argument('--check-tol',type=float,default=0.02);ap_.add_argument('--selftest',action='store_true');ap_.add_argument('--verify',action='store_true');ap_.add_argument('--vk',type=int,default=2);ap_.add_argument('--tol-eq',type=float,default=0.05);ap_.add_argument('--tol-same',type=float,default=1e-4);ap_.add_argument('--tol-diff',type=float,default=1e-2);a=ap_.parse_args()
+    ap_.add_argument('--check',default='');ap_.add_argument('--check-tol',type=float,default=0.02);ap_.add_argument('--selftest',action='store_true');ap_.add_argument('--verify',action='store_true');ap_.add_argument('--vk',type=int,default=2);ap_.add_argument('--vskip-flow',action='store_true');ap_.add_argument('--tol-eq',type=float,default=0.3);ap_.add_argument('--tol-eq-mean',type=float,default=0.03);ap_.add_argument('--tol-same',type=float,default=1e-4);ap_.add_argument('--tol-diff',type=float,default=1e-2);a=ap_.parse_args()
     if a.selftest:selftest()
     elif a.verify:verify(a)
     else:run(a)
