@@ -25,9 +25,10 @@ HERE=pathlib.Path(__file__).resolve().parent;ROOT=HERE.parents[1]
 for p in (HERE,HERE/'e57',ROOT/'scripts/exp04_what_ttt_retains',ROOT/'scripts/exp05_write_dynamics'):sys.path.insert(0,str(p))
 CH=1024;NW=8;WIN=NW*CH;NREAD=16
 LEVELS=('V0','V1','V2','V3','V4')
-CELLS=tuple(v+l for l in 'FS' for v in LEVELS)
+XKINDS=('X1','X2','X3','X4')      # job 1374 (E59 [S0303-FORMINFO-R1]): V2 with the clean base stream computed on an ALTERED token stream (e59_forminfo.py); X1 = the real stream = V2
+CELLS=tuple(v+l for l in 'FS' for v in LEVELS+XKINDS)
 DEFAULT_CELLS='V1F,V2F,V3F,V4F,V0S,V2S,V4S'
-BASE_OF={'V0':'N','V1':'N','V2':'C','V3':'C','V4':'N'}
+BASE_OF={'V0':'N','V1':'N','V2':'C','V3':'C','V4':'N','X1':'C','X2':'C','X3':'C','X4':'C'}
 
 # ---------------------------------------------------------------- masks (numpy only)
 def blocks(chunk):
@@ -222,19 +223,23 @@ class Engine:
         ids=np.asarray(ids)[:nch*CH];mask=np.zeros(nch*CH,bool);mask[:len(ids)-1]=True;return self.rt.seq(ids,mask=mask)
     def chunk2(self,c):
         jnp=self.jnp;return self.Batch(input_ids=jnp.concatenate([c.input_ids,c.input_ids]),target_tokens=jnp.concatenate([c.target_tokens,c.target_tokens]),loss_masks=jnp.concatenate([c.loss_masks,c.loss_masks]))
-    def prefixes(self,ids,nch,need,log_every=16):
+    def prefixes(self,ids,nch,need,log_every=16,alt=None):
         """weight-independent part, chunk by chunk with rolling base windows -> dict name -> list over chunks of host arrays [CH, hidden]: 'N' natural, 'W1' (V1 fact rows over N), 'C' clean, 'W2' (V2 fact rows over C), 'W4' (self only), and for the checks 'W0' (V0 over N), 'W3' (V3 over C), 'W4d' (V4 as a stacked forward)"""
         jax,jnp=self.jax,self.jnp;rt=self.rt;m=rt.base;dt=m.language_model.wte_call(jnp.zeros(2,jnp.int32)).dtype;z=lambda:jnp.zeros((self.nl,WIN,self.nh,self.hd),dt)
         out={n:[] for n in need};t0=time.monotonic();host=lambda x:np.asarray(jax.device_get(x))
         streams={'N':[n for n in ('W1','W0','W4d') if n in need],'C':[n for n in ('W2','W3') if n in need]};lv={'W1':'V1','W0':'V0','W4d':'V4','W2':'V2','W3':'V3'}
+        top={}                                       # token ids of the base copy when they differ from the real chunk (altered streams of the X cells: names 'C<kind>' base, 'W<kind>' fact rows)
+        for kind in (alt or {}):
+            if 'W'+kind in need or 'C'+kind in need:streams['C'+kind]=['W'+kind] if 'W'+kind in need else [];lv['W'+kind]='V2';top['C'+kind]=np.asarray(alt[kind]);assert len(top['C'+kind])>=nch*CH
         win={b:(z(),z()) for b in streams if streams[b] or b in need or (b=='N' and 'W4' in need)}
         with rt.mesh:
             for k in range(nch):
-                ids_k=jnp.asarray(ids[k*CH:(k+1)*CH],dtype=jnp.int32);ids2=jnp.concatenate([ids_k,ids_k]);q0=jnp.int32(k*CH)
+                ids_k=jnp.asarray(ids[k*CH:(k+1)*CH],dtype=jnp.int32);q0=jnp.int32(k*CH)
                 for b in win:
-                    Kw,Vw=win[b];names=streams[b] or [None];rec=None
+                    Kw,Vw=win[b];names=streams[b] or [None];rec=None;rule='N' if b=='N' else 'C'
+                    ids2=jnp.concatenate([jnp.asarray(top[b][k*CH:(k+1)*CH],dtype=jnp.int32),ids_k]) if b in top else jnp.concatenate([ids_k,ids_k])
                     for nm in names:
-                        level=lv.get(nm,'V4');h,Ks,Vs=self.prefix_dual(m,ids2,Kw,Vw,q0,jnp.asarray(mask_dual(self.chunks,k,level,base=b)))
+                        level=lv.get(nm,'V4');h,Ks,Vs=self.prefix_dual(m,ids2,Kw,Vw,q0,jnp.asarray(mask_dual(self.chunks,k,level,base=rule)))
                         if nm:out[nm].append(host(h[CH:]))
                         if rec is None:
                             rec=(Ks,Vs)
@@ -243,7 +248,7 @@ class Engine:
                     win[b]=(jnp.concatenate([Kw[:,CH:],rec[0].astype(dt)],axis=1),jnp.concatenate([Vw[:,CH:],rec[1].astype(dt)],axis=1))
                 if (k+1)%log_every==0 or k==nch-1:self.lg(f'  prefix streams {sorted(need)}: chunk {k+1}/{nch} {time.monotonic()-t0:.0f}s')
         return out
-NEED={'V0':('N',),'V1':('N','W1'),'V2':('C','W2'),'V3':('C',),'V4':('W4',)}
+NEED={'V0':('N',),'V1':('N','W1'),'V2':('C','W2'),'V3':('C',),'V4':('W4',),**{x:('C'+x,'W'+x) for x in XKINDS}}
 def needs(cells):
     s=set()
     for c in cells:
@@ -272,7 +277,23 @@ def run(a):
     else:assert RES['nch']==NCH and RES['expo']==EXPO and np.allclose(RES['W0_R1'],W0S,atol=1e-3),'the existing grid file was written with other settings'
     todo=[c for c in cells if not (c in RES['arms'] and not a.redo)]
     if not todo:lg(f'seed {seed}: all cells present in {fn}');return
-    PF=E.prefixes(ids0,NCH,needs(todo));seq=E.seq_of(ids0,NCH);ones=jnp.ones(WIN+CH,bool);st_all=LD.clone_state(rt.state_all);dev=jnp.asarray
+    import e59_leak_probe as LP
+    tkz=LP.tk_load();ap,miss,tot=LP.answer_positions(w,tkz,NCH);assert miss==0
+    def ans_rows(k):
+        """rows (NLL index = token position - 1) predicting the first / second place token of every fact of chunk k, and the same restricted to sentences where the place comes AFTER the name (the answer in the binding sense)"""
+        r={n:[] for n in ('p1','p2','p1_after','p2_after','p1_read','p2_read')}
+        for d in ap[k]:
+            if len(d['place'])!=2 or d['place'][0]<1:continue
+            a1,a2=d['place'][0]-1,d['place'][1]-1;r['p1'].append(a1);r['p2'].append(a2)
+            if d['order']=='name_first':r['p1_after'].append(a1);r['p2_after'].append(a2)
+            if d['fact']<NREAD:r['p1_read'].append(a1);r['p2_read'].append(a2)
+        return r
+    ALT={}
+    if any(c[:2] in XKINDS for c in todo):
+        import e59_forminfo as FI
+        for kind in sorted({c[:2] for c in todo if c[:2] in XKINDS}):
+            ALT[kind],inf=FI.build(w,ids0[:NCH*CH],tkz,kind,enc);RES.setdefault('alt_info',{})[kind]={k_:v for k_,v in inf.items() if k_!='tables'};RES.setdefault('alt_tables',{})[kind]=inf.get('tables');lg(f'  altered stream {kind}: {inf["changed_tokens"]} tokens changed in {inf["sentences"]} sentences')
+    PF=E.prefixes(ids0,NCH,needs(todo),alt=ALT);seq=E.seq_of(ids0,NCH);ones=jnp.ones(WIN+CH,bool);st_all=LD.clone_state(rt.state_all);dev=jnp.asarray
     for cell in todo:
         level,loss=cell[:2],cell[2];m=rt.base;stN=LD.clone_state(rt.state_suffix);stC=LD.clone_state(rt.state_suffix);st0=LD.clone_state(rt.state_suffix);rec=dict(level=level,loss=loss,steps=[],reads={});t0=time.monotonic();L.save_dir=out/'states'/f's{seed}_{cell}'
         with rt.mesh:
@@ -286,13 +307,20 @@ def run(a):
                         if level=='V0':nllW=nllN
                     if level=='V1':g_,nll2,stN=E.grad_dual(m,stN,E.chunk2(c),dev(np.concatenate([PF['N'][k],PF['W1'][k]])),dev(mask_dual(chunks,k,'V1')),dev(np.concatenate([z,ww])));gW=g_;nllW=np.asarray(nll2,np.float32)[CH:]
                     elif level=='V2':gW,nll2,stC=E.grad_dual(m,stC,E.chunk2(c),dev(np.concatenate([PF['C'][k],PF['W2'][k]])),dev(mask_dual(chunks,k,'V2')),dev(np.concatenate([z,ww])));nllW=np.asarray(nll2,np.float32)[CH:]
+                    elif level in XKINDS:gW,nll2,stC=E.grad_dual(m,stC,E.chunk2(c),dev(np.concatenate([PF['C'+level][k],PF['W'+level][k]])),dev(mask_dual(chunks,k,'V2')),dev(np.concatenate([z,ww])));nllW=np.asarray(nll2,np.float32)[CH:]
                     elif level=='V3':gW,nllW,stC=E.grad_single(m,stC,c,dev(PF['C'][k]),dev(keep_clean(chunks,k)),dev(ww));nllW=np.asarray(nllW,np.float32)
                     elif level=='V4':gW,nllW,_=E.grad_single(m,st0,c,dev(PF['W4'][k]),dev(keep_self(chunks,k)),dev(ww));nllW=np.asarray(nllW,np.float32)
                     g=gN if gW is None else (gW if gN is None else E.gadd(gN,gW))
                 ent=dict(k=k)
                 if gN is not None and gW is not None:ent['gnorm_nat_part']=float(E.gnorm(gN));ent['gnorm_fact_part']=float(E.gnorm(gW))
                 newp,gn,coef=L.sgd_apply(m,st_all,g);un=L.norm_between(newp,m);m=L.set_inner(m,newp);del g,gN,gW,newp
-                ent.update(gnorm=float(gn),coef=float(coef),update_norm=un,ce=(float(nllN[valid].mean()) if nllN is not None else None),ce_fact=float(nllW[fr].mean()),ce_fact_nat=(float(nllN[fr].mean()) if nllN is not None else None),sec=time.monotonic()-tk);rec['steps'].append(ent)
+                ent.update(gnorm=float(gn),coef=float(coef),update_norm=un,ce=(float(nllN[valid].mean()) if nllN is not None else None),ce_fact=float(nllW[fr].mean()),ce_fact_nat=(float(nllN[fr].mean()) if nllN is not None else None),sec=time.monotonic()-tk)
+                AR=ans_rows(k)
+                for n_,rows_ in AR.items():
+                    if rows_:
+                        ent['ce_'+n_]=float(nllW[rows_].mean())
+                        if nllN is not None:ent['ce_'+n_+'_nat']=float(nllN[rows_].mean())
+                rec['steps'].append(ent)
                 if k%8==0:lg(f'  {cell} chunk {k+1}/{NCH} {ent["sec"]:.1f}s |g| {ent["gnorm"]:.3f} coef {ent["coef"]:.3f} ce_fact {ent["ce_fact"]:.3f}'+(f' ce {ent["ce"]:.3f}' if ent['ce'] is not None else ''))
                 e=k+1
                 if e in EXPO:
@@ -376,9 +404,39 @@ def verify(a):
     eq=max(R[k_] for k_ in R if k_[:2] in ('A1','A2','A3','A4','A5'));eqm=max(R['A mean |d NLL| of the five equivalences (A1..A5)']);ok&=(eq<=a.tol_eq)&(eqm<=a.tol_eq_mean)      # two code paths in bf16: per-row differences of ~0.1 nat are rounding (CPU 12/02: max 0.06-0.11 where the level differences are 7-17 nat)
     if a.out:pathlib.Path(a.out).mkdir(parents=True,exist_ok=True);json.dump(dict(flow_tests=not a.vskip_flow,seed=seed,chunk=K,fstar=fstar,block=[a0,b],results=R,ok=bool(ok),backend=jax.default_backend()),open(pathlib.Path(a.out)/f'grid_verify_s{seed}_k{K}{"_eq" if a.vskip_flow else ""}.json','w'),default=float)
     lg('GRID VERIFY',('OK' if ok else 'FAILED'),f'(equivalence max {eq:.2e} / mean {eqm:.2e}, tolerances {a.tol_eq} / {a.tol_eq_mean})');assert ok,'verify failed'
+def verify_x(a):
+    """forward-only checks of the altered-stream cells at W0, chunk vk (job 1374): T1 the X path with the real stream = V2; T2 an altered stream changes what the fact rows see; T3 with a fixed altered stream, replacing the REAL tokens of the other facts' sentences changes nothing for the rows of f* (they see the altered copies only); T4 replacing the ALTERED copies of f*'s own sentences changes nothing (own earlier mentions hidden, own current sentence is the real write copy); T5 replacing the altered copies of the other facts' sentences does change them"""
+    import e59_forminfo as FI,e59_leak_probe as LP
+    lg=lambda *x:print(*x,flush=True);seed=a.seed;E=Engine(seed,lg);jax,jnp,LD,rt=E.jax,E.jnp,E.LD,E.rt;chunks=E.chunks;K=a.vk;assert K>=1;dev=jnp.asarray;n=(K+1)*CH;tkz=LP.tk_load()
+    def fwd(ids_real,ids_alt,v2=False):
+        PF=E.prefixes(ids_real,K+1,{'C','W2'} if v2 else {'CXa','WXa'},log_every=1000,alt=None if v2 else {'Xa':ids_alt});cb,wb=('C','W2') if v2 else ('CXa','WXa');seq=E.seq_of(ids_real,K+1);m=rt.base;st=LD.clone_state(rt.state_suffix)
+        with rt.mesh:
+            for k in range(K+1):
+                c=rt.chunk(seq,k);nll,st=E.fwd_dual(m,st,E.chunk2(c),dev(np.concatenate([PF[cb][k],PF[wb][k]])),dev(mask_dual(chunks,k,'V2')))
+        return np.asarray(nll,np.float32)[CH:]
+    real=E.ids0[:n].copy();ALT={kd:FI.build(E.w,E.ids0,tkz,kd,E.enc)[0][:n] for kd in ('X2','X3','X4')};fr=fact_rows(chunks[K]);bl=blocks(chunks[K]);fstar,a0,a_,b=bl[len(bl)//2];rows=np.zeros(CH,bool);rows[a0:b-1]=True;rng=np.random.default_rng(seed)
+    def perturb(ids,sel):
+        ids=ids.copy()
+        for c in range(K+1):
+            fid=np.full(CH,-1)
+            for x in chunks[c]['sents']:fid[int(x['start']):int(x['end'])]=int(x['fact'])
+            mk=sel(c,np.arange(CH),fid);nn=int(mk.sum())
+            if nn:ids[c*CH:(c+1)*CH][mk]=rng.choice(real,nn)
+        return ids
+    other=lambda c,p,fid:(fid>=0)&(fid!=fstar)&((c<K)|(p<a0));own=lambda c,p,fid:(fid==fstar)
+    mx=lambda x,y,r:float(np.abs(x[r]-y[r]).max());R={};ok=True;t0=time.monotonic()
+    V2=fwd(real,None,v2=True);X1=fwd(real,real);R['T1 X path with the real stream vs V2 (max |d NLL|, all fact rows)']=mx(X1,V2,fr);ok&=R['T1 X path with the real stream vs V2 (max |d NLL|, all fact rows)']<=a.tol_same
+    lg(f'  T1 {R["T1 X path with the real stream vs V2 (max |d NLL|, all fact rows)"]:.2e} ({time.monotonic()-t0:.0f}s)')
+    for kd in ('X2','X3','X4'):
+        A=fwd(real,ALT[kd]);d2=mx(A,V2,fr);d3=mx(fwd(perturb(real,other),ALT[kd]),A,rows);d4=mx(fwd(real,perturb(ALT[kd],own)),A,rows);d5=mx(fwd(real,perturb(ALT[kd],other)),A,rows)
+        R[kd]=dict(T2_vs_V2_all_fact_rows=d2,mean_fact_nll=float(A[fr].mean()),T3_real_other_replaced=d3,T4_alt_own_replaced=d4,T5_alt_other_replaced=d5);ok&=(d2>a.tol_diff)&(d3<=a.tol_same)&(d4<=a.tol_same)&(d5>a.tol_diff);lg(f'  {kd}: {R[kd]} ({time.monotonic()-t0:.0f}s)')
+    R['mean fact-row NLL of V2']=float(V2[fr].mean())
+    if a.out:pathlib.Path(a.out).mkdir(parents=True,exist_ok=True);json.dump(dict(seed=seed,chunk=K,fstar=fstar,results=R,ok=bool(ok),backend=jax.default_backend()),open(pathlib.Path(a.out)/f'grid_verify_x_s{seed}_k{K}.json','w'),default=float)
+    lg('GRID VERIFY X',('OK' if ok else 'FAILED'),R);assert ok,'verify-x failed'
 if __name__=='__main__':
     ap_=argparse.ArgumentParser();ap_.add_argument('--seed',type=int,default=231);ap_.add_argument('--out');ap_.add_argument('--cells',default=DEFAULT_CELLS);ap_.add_argument('--nch',type=int,default=128);ap_.add_argument('--expo',default='8,16,32,64,96,128');ap_.add_argument('--save-final',action='store_true');ap_.add_argument('--redo',action='store_true')
-    ap_.add_argument('--check',default='');ap_.add_argument('--check-tol',type=float,default=0.02);ap_.add_argument('--selftest',action='store_true');ap_.add_argument('--verify',action='store_true');ap_.add_argument('--vk',type=int,default=2);ap_.add_argument('--vskip-flow',action='store_true');ap_.add_argument('--tol-eq',type=float,default=0.3);ap_.add_argument('--tol-eq-mean',type=float,default=0.03);ap_.add_argument('--tol-same',type=float,default=1e-4);ap_.add_argument('--tol-diff',type=float,default=1e-2);a=ap_.parse_args()
+    ap_.add_argument('--check',default='');ap_.add_argument('--check-tol',type=float,default=0.02);ap_.add_argument('--selftest',action='store_true');ap_.add_argument('--verify',action='store_true');ap_.add_argument('--verify-x',action='store_true');ap_.add_argument('--vk',type=int,default=2);ap_.add_argument('--vskip-flow',action='store_true');ap_.add_argument('--tol-eq',type=float,default=0.3);ap_.add_argument('--tol-eq-mean',type=float,default=0.03);ap_.add_argument('--tol-same',type=float,default=1e-4);ap_.add_argument('--tol-diff',type=float,default=1e-2);a=ap_.parse_args()
     if a.selftest:selftest()
+    elif a.verify_x:verify_x(a)
     elif a.verify:verify(a)
     else:run(a)
