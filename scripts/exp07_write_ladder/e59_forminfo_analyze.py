@@ -9,7 +9,7 @@ except ImportError:
     _T=[12.706,4.303,3.182,2.776,2.571,2.447,2.365,2.306,2.262,2.228];tq=lambda df:_T[df-1] if df<=len(_T) else 1.96
 a=sys.argv;g=lambda k,d=None:a[a.index(k)+1] if k in a else d
 D=g('--dir');GR=g('--grid');SEEDS=[int(x) for x in g('--seeds','231,232,233,234').split(',')]
-NAME={'X0':'V3F','X1':'V2F','X2':'X2F','X3':'X3F','X4':'X4F'};XS=list(NAME)
+NAME={'X0':'V3F','X1':'V2F','X2':'X2F','X3':'X3F','X4':'X4F','X5':'X5F'};XS=list(NAME)
 def tci(x):
     x=np.asarray(x,float);x=x[~np.isnan(x)]
     if len(x)<2:return f'{x.mean() if len(x) else float("nan"):7.3f} (n={len(x)})'
@@ -27,6 +27,7 @@ C={};SRC={}
 for x in XS:
     for s in SEEDS:
         r=load(f'{D}/grid_s{s}.json');src='dir'
+        if not (r and NAME[x] in r['arms']) and g('--dir2'):r=load(f"{g('--dir2')}/grid_s{s}.json");src='dir2'
         if not (r and NAME[x] in r['arms']):r=load(f'{GR}/grid_s{s}.json') if GR else None;src='grid(1373)'
         C[(x,s)]=(r['arms'].get(NAME[x]),r['W0_R1']) if r else (None,None);SRC[(x,s)]=src if C[(x,s)][0] else '-'
 HAVE=[x for x in XS if any(C[(x,s)][0] for s in SEEDS)]
@@ -37,7 +38,7 @@ def col(x,e,key):
     for s in SEEDS:
         r,W0=C[(x,s)];d=(r or {}).get('reads',{}).get(str(e));out.append(parts(d['dS1'],W0,s)[key] if d else np.nan)
     return np.array(out)
-PAIRS=[p for p in (('X2','X0'),('X3','X0'),('X4','X1'),('X1','X0'),('X2','X1'),('X3','X1')) if p[0] in HAVE and p[1] in HAVE]
+PAIRS=[p for p in (('X2','X0'),('X3','X0'),('X4','X1'),('X1','X0'),('X2','X1'),('X3','X1'),('X5','X0'),('X5','X1'),('X2','X5'),('X3','X5'),('X4','X5')) if p[0] in HAVE and p[1] in HAVE]
 LAB=dict(bind='R1 matched binding',acc='R1 top-1 accuracy',gold='gold dS',ctl='control dS (own place under other questions)',wrong='exposed wrong dS',unexp='never-exposed dS',fam='familiarity')
 for key in ('bind','acc','gold','ctl','wrong','unexp','fam'):
     print(f'== {LAB[key]}: levels')

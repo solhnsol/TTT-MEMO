@@ -4,12 +4,13 @@
   X3  INFORMATION ONLY: the name and place tokens stay where they are; every other token of the sentence (the frame, punctuation included) is replaced by a contiguous run of BACKGROUND tokens of the same stream taken from a chunk more than 16 chunks away (seeded per chunk and fact; separators skipped), so that no sentence frame is left.
   X4  FIRST-TOKEN OVERLAP REMOVED: frame and name stay; the place of fact f is replaced by a fixed fake place of the same generator class (same in every chunk) that shares NO token with any real place or name (so no first-token overlap), is not a never-exposed read candidate and never occurs in the stream.
 Rare case (16 of 4096 sentences per seed): an entity at the very start of a sentence has no leading space and may have 3 tokens; the replacement then uses its tokenisation without the leading space when the length fits, else the leading-space tokens cut / padded (last token repeated) to the original length.
+  X5  NEITHER (job 1375, Hans 12/04): every token of the sentence, names and places included, is replaced by a contiguous run of background tokens (the X3 rule applied to the whole span): something unrelated sits where the other facts were.
   build(world, ids, tk, kind, enc=None) -> (alt ids np.int64, info dict) ; python3 e59_forminfo.py --selftest [--seed 231]"""
 import sys,pathlib,random
 import numpy as np
 HERE=pathlib.Path(__file__).resolve().parent;ROOT=HERE.parents[1]
 for p in (HERE,HERE/'e57',ROOT/'scripts/exp04_what_ttt_retains',ROOT/'scripts/exp05_write_dynamics'):sys.path.insert(0,str(p))
-CH=1024;KINDS=('X1','X2','X3','X4')
+CH=1024;KINDS=('X1','X2','X3','X4','X5')
 NOUNS="""sparrow badger heron thistle bramble nettle juniper hemlock walnut turnip parsnip radish marigold primrose foxglove lavender mackerel herring pheasant partridge weasel hedgehog squirrel magpie cuckoo starling beetle cricket hornet mussel oyster lobster salmon otter stoat ferret raven falcon kestrel buzzard plover curlew lapwing thrush linnet wagtail acorn chestnut hazel willow poplar sycamore hawthorn bracken heather clover sorrel fennel parsley barley millet mustard quince damson gooseberry bilberry mulberry cabbage celery lettuce spinach garlic rhubarb pumpkin cucumber tulip daffodil bluebell cowslip buttercup dandelion honeysuckle jasmine peony poppy violet orchid lilac magnolia hyacinth crocus snowdrop carnation geranium mole vole shrew newt toad adder viper lizard tortoise pigeon gander gosling cygnet rooster pullet heifer bullock donkey pony mare stallion terrier spaniel mastiff tabby kitten moth gnat wasp midge earwig weevil aphid slug snail limpet whelk cockle prawn shrimp trout perch pike carp bream minnow eel dolphin porpoise walrus seal gull tern puffin gannet cormorant osprey harrier owl owlet swallow swift martin wren robin finch bunting pipit lark dove rook jackdaw crow jay moss lichen fern ivy holly yew larch spruce cedar birch alder aspen maple laurel myrtle privet rowan elm beech oak reed rush sedge mint sage thyme dill chive leek onion carrot beet turnip marrow gourd melon plum pear cherry apricot peach fig grape currant bramble sloe hop flax hemp rye oat wheat vetch lupin teasel burdock yarrow tansy comfrey mallow campion speedwell saxifrage celandine anemone columbine larkspur lupine nasturtium petunia begonia fuchsia dahlia zinnia aster""".split()
 def _tok(tk):return lambda t:tk.encode(t,add_special_tokens=False).ids
 def tables(world,ids,tk,enc=None):
@@ -58,8 +59,8 @@ def build(world,ids,tk,kind,enc=None):
                 for p_,v_ in zip(pos,v):ids[base+p_]=v_
             if kind=='X2':put(d['name'],T['noun_name'][f]);put(d['place'],T['noun_place'][f])
             elif kind=='X4':put(d['place'],T['fake_place'][f])
-            elif kind=='X3':
-                keep=set(d['name'])|set(d['place']);slots=[p_ for p_ in range(a,b) if p_ not in keep];r=random.Random(f'E59forminfo|X3|{seed}|{k}|{f}')
+            elif kind in ('X3','X5'):
+                keep=(set(d['name'])|set(d['place'])) if kind=='X3' else set();slots=[p_ for p_ in range(a,b) if p_ not in keep];r=random.Random(f'E59forminfo|{kind}|{seed}|{k}|{f}')
                 far=[c for c in range(nch) if abs(c-k)>16 and len(bg[c])>=len(slots)] or [c for c in range(nch) if c!=k and len(bg[c])>=len(slots)];c=r.choice(far);o=r.randrange(len(bg[c])-len(slots)+1)
                 for p_,v_ in zip(slots,bg[c][o:o+len(slots)]):ids[base+p_]=int(v_)
     info['changed_tokens']=int((ids!=real).sum());return ids,info
@@ -85,6 +86,7 @@ def selftest(seed=231):
             assert not ch_[~isplace].any() and ch_[isplace].mean()>0.99 and not set(alt[isplace].tolist())&ent,'X4: only the places change, fake places share no token with a real place / name'
             T=info['tables'];assert len(set(T['fake_place'].values()))==len(F) and not {t(' '+v)[0] for v in T['fake_place'].values()}&P1 and not set(T['fake_place'].values())&set(G.fresh_places(w,enc,4))
         # same replacement of a fact in every chunk (X2 / X4)
+        if kind=='X5':assert ch_[insent].mean()>0.9 and not set(alt[insent].tolist())&set(t('\n\n')) and (np.isin(alt[isent],list(ent)).mean()<0.02),'X5: whole sentences replaced by background tokens'
         if kind in ('X2','X4'):
             seen={}
             for k in range(nch):

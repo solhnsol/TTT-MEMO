@@ -25,10 +25,10 @@ HERE=pathlib.Path(__file__).resolve().parent;ROOT=HERE.parents[1]
 for p in (HERE,HERE/'e57',ROOT/'scripts/exp04_what_ttt_retains',ROOT/'scripts/exp05_write_dynamics'):sys.path.insert(0,str(p))
 CH=1024;NW=8;WIN=NW*CH;NREAD=16
 LEVELS=('V0','V1','V2','V3','V4')
-XKINDS=('X1','X2','X3','X4')      # job 1374 (E59 [S0303-FORMINFO-R1]): V2 with the clean base stream computed on an ALTERED token stream (e59_forminfo.py); X1 = the real stream = V2
+XKINDS=('X1','X2','X3','X4','X5')      # job 1374 (E59 [S0303-FORMINFO-R1]): V2 with the clean base stream computed on an ALTERED token stream (e59_forminfo.py); X1 = the real stream = V2
 CELLS=tuple(v+l for l in 'FS' for v in LEVELS+XKINDS)
 DEFAULT_CELLS='V1F,V2F,V3F,V4F,V0S,V2S,V4S'
-BASE_OF={'V0':'N','V1':'N','V2':'C','V3':'C','V4':'N','X1':'C','X2':'C','X3':'C','X4':'C'}
+BASE_OF={'V0':'N','V1':'N','V2':'C','V3':'C','V4':'N','X1':'C','X2':'C','X3':'C','X4':'C','X5':'C'}
 
 # ---------------------------------------------------------------- masks (numpy only)
 def blocks(chunk):
@@ -414,7 +414,7 @@ def verify_x(a):
             for k in range(K+1):
                 c=rt.chunk(seq,k);nll,st=E.fwd_dual(m,st,E.chunk2(c),dev(np.concatenate([PF[cb][k],PF[wb][k]])),dev(mask_dual(chunks,k,'V2')))
         return np.asarray(nll,np.float32)[CH:]
-    real=E.ids0[:n].copy();ALT={kd:FI.build(E.w,E.ids0,tkz,kd,E.enc)[0][:n] for kd in ('X2','X3','X4')};fr=fact_rows(chunks[K]);bl=blocks(chunks[K]);fstar,a0,a_,b=bl[len(bl)//2];rows=np.zeros(CH,bool);rows[a0:b-1]=True;rng=np.random.default_rng(seed)
+    real=E.ids0[:n].copy();XK=[x for x in a.vkinds.split(',') if x];ALT={kd:FI.build(E.w,E.ids0,tkz,kd,E.enc)[0][:n] for kd in XK};fr=fact_rows(chunks[K]);bl=blocks(chunks[K]);fstar,a0,a_,b=bl[len(bl)//2];rows=np.zeros(CH,bool);rows[a0:b-1]=True;rng=np.random.default_rng(seed)
     def perturb(ids,sel):
         ids=ids.copy()
         for c in range(K+1):
@@ -427,15 +427,15 @@ def verify_x(a):
     mx=lambda x,y,r:float(np.abs(x[r]-y[r]).max());R={};ok=True;t0=time.monotonic()
     V2=fwd(real,None,v2=True);X1=fwd(real,real);R['T1 X path with the real stream vs V2 (max |d NLL|, all fact rows)']=mx(X1,V2,fr);ok&=R['T1 X path with the real stream vs V2 (max |d NLL|, all fact rows)']<=a.tol_same
     lg(f'  T1 {R["T1 X path with the real stream vs V2 (max |d NLL|, all fact rows)"]:.2e} ({time.monotonic()-t0:.0f}s)')
-    for kd in ('X2','X3','X4'):
+    for kd in XK:
         A=fwd(real,ALT[kd]);d2=mx(A,V2,fr);d3=mx(fwd(perturb(real,other),ALT[kd]),A,rows);d4=mx(fwd(real,perturb(ALT[kd],own)),A,rows);d5=mx(fwd(real,perturb(ALT[kd],other)),A,rows)
         R[kd]=dict(T2_vs_V2_all_fact_rows=d2,mean_fact_nll=float(A[fr].mean()),T3_real_other_replaced=d3,T4_alt_own_replaced=d4,T5_alt_other_replaced=d5);ok&=(d2>a.tol_diff)&(d3<=a.tol_same)&(d4<=a.tol_same)&(d5>a.tol_diff);lg(f'  {kd}: {R[kd]} ({time.monotonic()-t0:.0f}s)')
     R['mean fact-row NLL of V2']=float(V2[fr].mean())
-    if a.out:pathlib.Path(a.out).mkdir(parents=True,exist_ok=True);json.dump(dict(seed=seed,chunk=K,fstar=fstar,results=R,ok=bool(ok),backend=jax.default_backend()),open(pathlib.Path(a.out)/f'grid_verify_x_s{seed}_k{K}.json','w'),default=float)
+    if a.out:pathlib.Path(a.out).mkdir(parents=True,exist_ok=True);json.dump(dict(seed=seed,chunk=K,fstar=fstar,results=R,ok=bool(ok),backend=jax.default_backend()),open(pathlib.Path(a.out)/f'grid_verify_x_s{seed}_k{K}_{"".join(XK)}.json','w'),default=float)
     lg('GRID VERIFY X',('OK' if ok else 'FAILED'),R);assert ok,'verify-x failed'
 if __name__=='__main__':
     ap_=argparse.ArgumentParser();ap_.add_argument('--seed',type=int,default=231);ap_.add_argument('--out');ap_.add_argument('--cells',default=DEFAULT_CELLS);ap_.add_argument('--nch',type=int,default=128);ap_.add_argument('--expo',default='8,16,32,64,96,128');ap_.add_argument('--save-final',action='store_true');ap_.add_argument('--redo',action='store_true')
-    ap_.add_argument('--check',default='');ap_.add_argument('--check-tol',type=float,default=0.02);ap_.add_argument('--selftest',action='store_true');ap_.add_argument('--verify',action='store_true');ap_.add_argument('--verify-x',action='store_true');ap_.add_argument('--vk',type=int,default=2);ap_.add_argument('--vskip-flow',action='store_true');ap_.add_argument('--tol-eq',type=float,default=0.3);ap_.add_argument('--tol-eq-mean',type=float,default=0.03);ap_.add_argument('--tol-same',type=float,default=1e-4);ap_.add_argument('--tol-diff',type=float,default=1e-2);a=ap_.parse_args()
+    ap_.add_argument('--check',default='');ap_.add_argument('--check-tol',type=float,default=0.02);ap_.add_argument('--selftest',action='store_true');ap_.add_argument('--verify',action='store_true');ap_.add_argument('--verify-x',action='store_true');ap_.add_argument('--vkinds',default='X2,X3,X4');ap_.add_argument('--vk',type=int,default=2);ap_.add_argument('--vskip-flow',action='store_true');ap_.add_argument('--tol-eq',type=float,default=0.3);ap_.add_argument('--tol-eq-mean',type=float,default=0.03);ap_.add_argument('--tol-same',type=float,default=1e-4);ap_.add_argument('--tol-diff',type=float,default=1e-2);a=ap_.parse_args()
     if a.selftest:selftest()
     elif a.verify_x:verify_x(a)
     elif a.verify:verify(a)
