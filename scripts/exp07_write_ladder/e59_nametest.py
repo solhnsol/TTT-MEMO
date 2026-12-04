@@ -1,6 +1,7 @@
 """Name test on saved weights (job 1376 'nametest' = E59 [S0404-NAMETEST]; Hans 12/04 KST; GPU; READ ONLY; NEW file built on the read machinery of e59_cleanread.py / e59_win8read.py, both unchanged; implementation thread 12/04; descriptive). Does the answer follow the NAME when the context is the one the weights were written in?
 (1) PAIR read ('two facts hidden'). Context = the last 8 stream chunks (120..127) under the clean rule (as e59_cleanread.py). For a question about read fact f and a partner g (each of the 11 exposed wrong candidates of the item in turn), the question tokens see the context except the sentences of BOTH f and g; only two candidates are scored: the place of f (correct) and the place of g. Both places are equally exposed in the stream and neither is visible, so elimination cannot pick one; chance = 0 for the difference. Variants: P2 real context (the V2 write view minus one sentence per chunk), P2x the arm's own altered context (arms X2F..X5F), P2b clean background only (no fact sentence: the V3 view; f and g hidden trivially). Stored: [16 questions, 11 partners, 2] summed log p for W0 and every arm.
-(2) COLLISION read (for NAT; any arm can be given). Context = the same 8 chunks in their NATURAL state, nothing hidden (the NAT write view; R1 machinery packing.Packed.r1 with this context as the tail), but in the context copy of question f the PLACE tokens of f's own 8 mentions are replaced by another place h: CU h = the item's first never-exposed candidate (index 12), CE h = the item's first exposed wrong candidate (index 1; that fact's own sentences stay as they are), C0 nothing replaced (reference = the R8 read of e59_win8read.py). All 16 candidates are scored. If the weights hold the relation the original place (index 0) gains over W0 although the context says h.
+(2) COLLISION read (for NAT; any arm can be given). Context = the same 8 chunks in their NATURAL state, nothing hidden but the first context chunk (the NAT write view), but in the context copy of question f the PLACE tokens of f's own 8 mentions are replaced by another place h: CU h = the item's first never-exposed candidate (index 12), CE h = the item's first exposed wrong candidate (index 1; that fact's own sentences stay as they are), C0 nothing replaced (reference = the R8 read of e59_win8read.py). All 16 candidates are scored. If the weights hold the relation the original place (index 0) gains over W0 although the context says h.
+UNIFORM VISIBILITY (both reads): the first context chunk (120) is hidden from every question row, see FIRST in the code; the question sees chunks 121..127 completely, whatever its packing offset (the stored R8 / R8m / R8a / R8c / R8b reads do not have this: there a row at packing offset o misses the first o tokens of chunk 120 in the suffix layers).
   python3 e59_nametest.py --seed 231 --out O --pair-srcs 'ARM=PATTERN,...' --col-srcs 'NAT=PATTERN,...'      PATTERN = json with reads[e]['final_state'] ({seed} replaced)
   python3 e59_nametest.py --seed 231 --verify [--out O] [--win8 WIN8_JSON]      W0 only, one question
   python3 e59_nametest.py --selftest"""
@@ -74,13 +75,14 @@ def run(a):
             finally:PS.PACK_SUF.clear()
         return jax.vmap(one)(ids_,tg_,mk_,pref_,seg_,loc_,hide_)
     KC=[jnp.asarray(GR.keep_clean(ch,c)) for c in cc]
+    FIRST=np.arange(TL)<CH      # UNIFORM VISIBILITY: a question row packed at offset o of its 1024-token chunk cannot see the first o context tokens in the suffix layers (the sliding window counts the packed index), so rows of one read would see different parts of the first context chunk; here the first context chunk (120) is hidden from EVERY question row (prefix and suffix layers), so every row sees exactly chunks 121..127 (chunk 120 still shapes the context states)
     class PairCtx:
         """clean context (real or altered tokens); rows = for every pair the two candidate rows (place of f, place of g); hide = sentences of f and g ('pair') or every fact sentence ('all')"""
-        def __init__(self,ctx_ids,variants,pairs,clean=True):
-            self.clean=clean;self.pairs=pairs;ctx=[int(t) for t in ctx_ids];assert len(ctx)==TL;rows=[raw[f*NC+c] for f,j,g in pairs for c in (0,j)]
+        def __init__(self,ctx_ids,variants,pairs,clean=True,per=2):
+            self.clean=clean;self.pairs=pairs;self.per=per;ctx=[int(t) for t in ctx_ids];assert len(ctx)==TL;rows=[raw[f*NC+c] for f,j,g in pairs for c in ((0,j) if per==2 else range(NC))]
             with rt32.mesh,jax.default_matmul_precision('highest'):self.T=LD._TailCtx(rt32,ctx);self.PK=PS.Packed(self.T,rows,GP=2)
             PK=self.PK;npad=PK.ids.shape[0];seg_np=np.asarray(PK.seg);loc_np=np.asarray(PK.loc);ids_np=np.asarray(PK.ids);qmap=[dict() for _ in range(npad)];cnt={}
-            for r,(c,_a,_b) in enumerate(PK.where):s=cnt.get(c,0);cnt[c]=s+1;qmap[c][s]=r//2
+            for r,(c,_a,_b) in enumerate(PK.where):s=cnt.get(c,0);cnt[c]=s+1;qmap[c][s]=r//self.per
             for c in range(PK.nchunk,npad):qmap[c]=qmap[PK.nchunk-1]
             self.VAR={};self.tailpref=None
             for name,mode in variants.items():
@@ -93,6 +95,7 @@ def run(a):
                             rws=np.where(sj==s)[0]
                             if len(rws)==0:continue
                             f,_j,g=pairs[pi];Hv=(fid>=0) if mode=='all' else (np.zeros(TL,bool) if mode=='none' else ((fid==f)|(fid==g)))
+                            Hv=Hv|FIRST
                             mk[np.ix_(TL+rws,np.arange(TL))]&=~Hv[None,:];hide[j][np.ix_(rws,Wsl-TL+np.arange(TL))]=Hv[None,:]
                         full=np.concatenate([np.asarray(ctx,np.int32),ids_np[j]]);pos=np.concatenate([np.arange(TL,dtype=np.int32),TL+lj]);h=prefix_h(rt32.base,jnp.asarray(full),jnp.asarray(pos),jnp.asarray(mk));pref.append(h[TL:])
                         if self.tailpref is None:self.tailpref=h[:TL]
@@ -105,7 +108,7 @@ def run(a):
                 for nm,(pref,hide) in self.VAR.items():
                     o=[]
                     for g in range(0,npad,PK.GP):o.append(np.asarray(lp_hide(m32,st,PK.ids[g:g+PK.GP],PK.tg[g:g+PK.GP],PK.mk[g:g+PK.GP],pref[g:g+PK.GP],PK.seg[g:g+PK.GP],PK.loc[g:g+PK.GP],hide[g:g+PK.GP])))
-                    lp=np.concatenate(o);res[nm]=np.asarray([lp[c,a_:b_].sum() for c,a_,b_ in PK.where]).reshape(len(self.pairs),2).tolist()
+                    lp=np.concatenate(o);res[nm]=np.asarray([lp[c,a_:b_].sum() for c,a_,b_ in PK.where]).reshape(len(self.pairs),self.per).tolist()
             return res
     ap,miss,tot=LP.answer_positions(w,tkz,len(ch));assert miss==0;ap_ctx=[(i*CH,ap[c]) for i,c in enumerate(cc)]
     def col_ctx(f,var):
@@ -113,12 +116,8 @@ def run(a):
         if var=='C0':return real,0,0
         j=NEXP if var=='CU' else 1;word=items[f]['cands'][j].strip();v2=tok(' '+word);ctx,n=replace_place(real,ap_ctx,f,v2,lambda L,lead:FI._fit(tok,word,L,lead));return ctx,j,n
     def col_score(f,var,models):
-        ctx,j,n=col_ctx(f,var)
-        with rt32.mesh,jax.default_matmul_precision('highest'):PK=PS.Packed(LD._TailCtx(rt32,[int(t) for t in ctx]),raw[f*NC:(f+1)*NC],GP=2)
-        out={}
-        for nm,m32 in models.items():
-            with jax.default_matmul_precision('highest'):out[nm]=np.asarray(PK.r1(m32)).reshape(-1)[:NC].tolist()
-        del PK;return out,j,n
+        """natural context (the question's own copy), nothing hidden but the first context chunk; 16 candidates"""
+        ctx,j,n=col_ctx(f,var);C=PairCtx(ctx,{'N':'none'},[(f,0,f)],clean=False,per=NC);out={nm:C.score(m32)['N'][0] for nm,m32 in models.items()};del C;return out,j,n
     def load(pat,arm):
         p=ROOT/pat.format(seed=seed)
         if not p.exists():lg(f'seed {seed} {arm}: source missing {p}, skipped');return None
@@ -131,12 +130,12 @@ def run(a):
         # collision read: C0 must reproduce the stored R8 read of e59_win8read.py at W0; CU / CE move the context place up
         sc={v:col_score(f,v,{'W0':W0_32}) for v in (('C0',) if a.vpath=='only' else ('C0','CU','CE'))};lg(f'verify: collision contexts of question {f} scored {time.monotonic()-t_all:.0f}s')
         if a.vpath:      # code-path check on the same device: the natural context with nothing hidden through the pair machinery must equal the R1 machinery (C0) for the gold and the 11 exposed wrong candidates of question f
-            prf=[p for p in PAIRS if p[0]==f];N_=np.asarray(PairCtx(real,{'N':'none'},prf,clean=False).score(W0_32)['N']);c0=np.asarray(sc['C0'][0]['W0']);R_['C0 (R1 machinery) vs the pair machinery, natural context, nothing hidden (max abs over gold + 11 candidates)']=float(max(np.abs(N_[:,0]-c0[0]).max(),np.abs(N_[:,1]-c0[1:NEXP]).max()));ok&=R_['C0 (R1 machinery) vs the pair machinery, natural context, nothing hidden (max abs over gold + 11 candidates)']<a.tol_eq
+            prf=[p for p in PAIRS if p[0]==f];N_=np.asarray(PairCtx(real,{'N':'none'},prf,clean=False).score(W0_32)['N']);c0=np.asarray(sc['C0'][0]['W0']);R_['same rows at other packing offsets (16-candidate layout vs pair layout), natural context: max abs']=float(max(np.abs(N_[:,0]-c0[0]).max(),np.abs(N_[:,1]-c0[1:NEXP]).max()));ok&=R_['same rows at other packing offsets (16-candidate layout vs pair layout), natural context: max abs']<a.tol_eq
             if a.vpath=='only':
                 for k_,v in R_.items():lg(' ',k_,':',v)
                 lg('C0 scores',c0.tolist());return
-        if a.win8 and os.path.exists(a.win8):
-            ref=np.asarray(json.load(open(a.win8))['W0']['R8'][f]);lg('  C0 scores',np.round(np.asarray(sc['C0'][0]['W0']),3).tolist());lg('  stored R8',np.round(ref,3).tolist());R_['C0 vs stored R8 of e59_win8read (W0, 16 candidates; max abs)']=float(np.abs(np.asarray(sc['C0'][0]['W0'])-ref).max());ok&=R_['C0 vs stored R8 of e59_win8read (W0, 16 candidates; max abs)']<a.tol_eq
+        if a.win8 and os.path.exists(a.win8) and a.vpath!='only':
+            ref=np.asarray(json.load(open(a.win8))['W0']['R8'][f]);lg('  C0 scores',np.round(np.asarray(sc['C0'][0]['W0']),3).tolist());lg('  stored R8',np.round(ref,3).tolist());R_['C0 vs stored R8 of e59_win8read (W0, 16 candidates; max abs)']=float(np.abs(np.asarray(sc['C0'][0]['W0'])-ref).max())      # reported only: the stored R8 has no uniform visibility (rows at later packing offsets miss the start of chunk 120) and comes from the GPU
         for v in ('CU','CE'):
             s0=np.asarray(sc['C0'][0]['W0']);s1=np.asarray(sc[v][0]['W0']);j=sc[v][1];R_[f'{v}: mentions replaced / context place index / its score C0 -> {v} / gold score C0 -> {v}']=[sc[v][2],j,float(s0[j]),float(s1[j]),float(s0[0]),float(s1[0])];ok&=(sc[v][2]==len(cc))&((s1[j]-s0[j]>1.0) or v=='CE')&(s1[0]-s0[0]<-1.0)      # CE: the other fact's place is already in the context at C0, so only the fall of the original place is required
         # pair read: two pairs of question f; replacing the context tokens of f and of the partner changes nothing for that pair, replacing a third fact does
