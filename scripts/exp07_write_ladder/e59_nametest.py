@@ -76,8 +76,8 @@ def run(a):
     KC=[jnp.asarray(GR.keep_clean(ch,c)) for c in cc]
     class PairCtx:
         """clean context (real or altered tokens); rows = for every pair the two candidate rows (place of f, place of g); hide = sentences of f and g ('pair') or every fact sentence ('all')"""
-        def __init__(self,ctx_ids,variants,pairs):
-            self.pairs=pairs;ctx=[int(t) for t in ctx_ids];assert len(ctx)==TL;rows=[raw[f*NC+c] for f,j,g in pairs for c in (0,j)]
+        def __init__(self,ctx_ids,variants,pairs,clean=True):
+            self.clean=clean;self.pairs=pairs;ctx=[int(t) for t in ctx_ids];assert len(ctx)==TL;rows=[raw[f*NC+c] for f,j,g in pairs for c in (0,j)]
             with rt32.mesh,jax.default_matmul_precision('highest'):self.T=LD._TailCtx(rt32,ctx);self.PK=PS.Packed(self.T,rows,GP=2)
             PK=self.PK;npad=PK.ids.shape[0];seg_np=np.asarray(PK.seg);loc_np=np.asarray(PK.loc);ids_np=np.asarray(PK.ids);qmap=[dict() for _ in range(npad)];cnt={}
             for r,(c,_a,_b) in enumerate(PK.where):s=cnt.get(c,0);cnt[c]=s+1;qmap[c][s]=r//2
@@ -87,11 +87,12 @@ def run(a):
                 pref=[];hide=np.zeros((npad,CH,Wsl),bool)
                 with rt32.mesh,jax.default_matmul_precision('highest'):
                     for j in range(npad):
-                        sj,lj=seg_np[j],loc_np[j];sf=np.concatenate([np.full(TL,-2,np.int32),sj]);mk=PS.prefix_mask(sf,Wsl);mk[:TL,:TL]&=CT
+                        sj,lj=seg_np[j],loc_np[j];sf=np.concatenate([np.full(TL,-2,np.int32),sj]);mk=PS.prefix_mask(sf,Wsl)
+                        if clean:mk[:TL,:TL]&=CT
                         for s,pi in qmap[j].items():
                             rws=np.where(sj==s)[0]
                             if len(rws)==0:continue
-                            f,_j,g=pairs[pi];Hv=(fid>=0) if mode=='all' else ((fid==f)|(fid==g))
+                            f,_j,g=pairs[pi];Hv=(fid>=0) if mode=='all' else (np.zeros(TL,bool) if mode=='none' else ((fid==f)|(fid==g)))
                             mk[np.ix_(TL+rws,np.arange(TL))]&=~Hv[None,:];hide[j][np.ix_(rws,Wsl-TL+np.arange(TL))]=Hv[None,:]
                         full=np.concatenate([np.asarray(ctx,np.int32),ids_np[j]]);pos=np.concatenate([np.arange(TL,dtype=np.int32),TL+lj]);h=prefix_h(rt32.base,jnp.asarray(full),jnp.asarray(pos),jnp.asarray(mk));pref.append(h[TL:])
                         if self.tailpref is None:self.tailpref=h[:TL]
@@ -100,7 +101,7 @@ def run(a):
             T_=self.T;PK=self.PK;npad=PK.ids.shape[0];res={}
             with rt32.mesh,jax.default_matmul_precision('highest'):
                 st=PS._clone(rt32.state_suffix)
-                for j in range(TL//CH):st=state_step(m32,st,rt32.chunk(T_._tail_seq,j),self.tailpref[j*CH:(j+1)*CH],KC[j])
+                for j in range(TL//CH):st=state_step(m32,st,rt32.chunk(T_._tail_seq,j),self.tailpref[j*CH:(j+1)*CH],KC[j] if self.clean else jnp.ones(WIN+CH,bool))
                 for nm,(pref,hide) in self.VAR.items():
                     o=[]
                     for g in range(0,npad,PK.GP):o.append(np.asarray(lp_hide(m32,st,PK.ids[g:g+PK.GP],PK.tg[g:g+PK.GP],PK.mk[g:g+PK.GP],pref[g:g+PK.GP],PK.seg[g:g+PK.GP],PK.loc[g:g+PK.GP],hide[g:g+PK.GP])))
@@ -128,9 +129,14 @@ def run(a):
     if a.verify:
         rng=np.random.default_rng(seed);f=5;R_={};ok=True
         # collision read: C0 must reproduce the stored R8 read of e59_win8read.py at W0; CU / CE move the context place up
-        sc={v:col_score(f,v,{'W0':W0_32}) for v in ('C0','CU','CE')};lg(f'verify: collision contexts of question {f} scored {time.monotonic()-t_all:.0f}s')
+        sc={v:col_score(f,v,{'W0':W0_32}) for v in (('C0',) if a.vpath=='only' else ('C0','CU','CE'))};lg(f'verify: collision contexts of question {f} scored {time.monotonic()-t_all:.0f}s')
+        if a.vpath:      # code-path check on the same device: the natural context with nothing hidden through the pair machinery must equal the R1 machinery (C0) for the gold and the 11 exposed wrong candidates of question f
+            prf=[p for p in PAIRS if p[0]==f];N_=np.asarray(PairCtx(real,{'N':'none'},prf,clean=False).score(W0_32)['N']);c0=np.asarray(sc['C0'][0]['W0']);R_['C0 (R1 machinery) vs the pair machinery, natural context, nothing hidden (max abs over gold + 11 candidates)']=float(max(np.abs(N_[:,0]-c0[0]).max(),np.abs(N_[:,1]-c0[1:NEXP]).max()));ok&=R_['C0 (R1 machinery) vs the pair machinery, natural context, nothing hidden (max abs over gold + 11 candidates)']<a.tol_eq
+            if a.vpath=='only':
+                for k_,v in R_.items():lg(' ',k_,':',v)
+                lg('C0 scores',c0.tolist());return
         if a.win8 and os.path.exists(a.win8):
-            ref=np.asarray(json.load(open(a.win8))['W0']['R8'][f]);R_['C0 vs stored R8 of e59_win8read (W0, 16 candidates; max abs)']=float(np.abs(np.asarray(sc['C0'][0]['W0'])-ref).max());ok&=R_['C0 vs stored R8 of e59_win8read (W0, 16 candidates; max abs)']<a.tol_eq
+            ref=np.asarray(json.load(open(a.win8))['W0']['R8'][f]);lg('  C0 scores',np.round(np.asarray(sc['C0'][0]['W0']),3).tolist());lg('  stored R8',np.round(ref,3).tolist());R_['C0 vs stored R8 of e59_win8read (W0, 16 candidates; max abs)']=float(np.abs(np.asarray(sc['C0'][0]['W0'])-ref).max());ok&=R_['C0 vs stored R8 of e59_win8read (W0, 16 candidates; max abs)']<a.tol_eq
         for v in ('CU','CE'):
             s0=np.asarray(sc['C0'][0]['W0']);s1=np.asarray(sc[v][0]['W0']);j=sc[v][1];R_[f'{v}: mentions replaced / context place index / its score C0 -> {v} / gold score C0 -> {v}']=[sc[v][2],j,float(s0[j]),float(s1[j]),float(s0[0]),float(s1[0])];ok&=(sc[v][2]==len(cc))&((s1[j]-s0[j]>1.0) or v=='CE')&(s1[0]-s0[0]<-1.0)      # CE: the other fact's place is already in the context at C0, so only the fall of the original place is required
         # pair read: two pairs of question f; replacing the context tokens of f and of the partner changes nothing for that pair, replacing a third fact does
@@ -175,5 +181,5 @@ def run(a):
         RES['col']['W0']=acc['W0'];RES['col']['arms']={nm:acc[nm] for nm in models if nm!='W0'};RES['col']['mentions_replaced']=nrep
     json.dump(RES,open(fn,'w'));lg('wrote',fn,f'{time.monotonic()-t_all:.0f}s')
 if __name__=='__main__':
-    ap_=argparse.ArgumentParser();ap_.add_argument('--seed',type=int,default=231);ap_.add_argument('--out');ap_.add_argument('--pair-srcs',default='');ap_.add_argument('--col-srcs',default='');ap_.add_argument('--k',type=int,default=127);ap_.add_argument('--final-e',type=int,default=128);ap_.add_argument('--selftest',action='store_true');ap_.add_argument('--verify',action='store_true');ap_.add_argument('--win8',default='');ap_.add_argument('--tol-same',type=float,default=1e-4);ap_.add_argument('--tol-diff',type=float,default=1e-2);ap_.add_argument('--tol-eq',type=float,default=0.05);a=ap_.parse_args()
+    ap_=argparse.ArgumentParser();ap_.add_argument('--seed',type=int,default=231);ap_.add_argument('--out');ap_.add_argument('--pair-srcs',default='');ap_.add_argument('--col-srcs',default='');ap_.add_argument('--k',type=int,default=127);ap_.add_argument('--final-e',type=int,default=128);ap_.add_argument('--selftest',action='store_true');ap_.add_argument('--verify',action='store_true');ap_.add_argument('--win8',default='');ap_.add_argument('--vpath',default='');ap_.add_argument('--tol-same',type=float,default=1e-4);ap_.add_argument('--tol-diff',type=float,default=1e-2);ap_.add_argument('--tol-eq',type=float,default=0.05);a=ap_.parse_args()
     selftest() if a.selftest else run(a)
