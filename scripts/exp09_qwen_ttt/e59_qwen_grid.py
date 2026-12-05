@@ -247,6 +247,11 @@ def run(a):
             return o
         mx=lambda x,y,r:float(np.abs(x[r]-y[r]).max());A=nlls(list(stream));fr=GR.fact_rows(chunks[K])
         res['write: V3 through the stacked forward = the clean stream (fact rows)']=mx(A['W3'],A['C'],fr);res['write: V0 through the stacked forward = the natural stream (fact rows)']=mx(A['W0'],A['N'],fr)
+        mn=lambda x,y,r:float(np.abs(x[r]-y[r]).mean());res['write: mean |difference| of the two equivalences (V3, V0) and mean fact-row NLL (clean, natural)']=[mn(A['W3'],A['C'],fr),mn(A['W0'],A['N'],fr),float(A['C'][fr].mean()),float(A['N'][fr].mean())]
+        res['write: for scale, V2 - V3 and V3 - natural on the fact rows (max, mean abs)']=[mx(A['W2'],A['C'],fr),mn(A['W2'],A['C'],fr),mx(A['C'],A['N'],fr),mn(A['C'],A['N'],fr)]
+        if a.flow_check==3:
+            for k_,v in res.items():lg(' ',k_,':',v)
+            json.dump(dict(seed=seed,chunk=K,results=res,base_dtype=a.base_dtype),open(out/f'e59qg_floweq_s{seed}.json','w'),default=float);return
         B=nlls(streams(lambda c,p_,f_:(f_==fs)&(c<K)));res['write: own earlier sentences replaced -> V2 / V3 rows of f* (0) | natural (changes)']=[mx(A['W2'],B['W2'],rws),mx(A['C'],B['C'],rws),mx(A['N'],B['N'],rws)]
         B=nlls(streams(lambda c,p_,f_:(f_>=0)&(f_!=fs)&((c<K)|(p_<a0))));res['write: other facts before the block replaced -> V3 (0) | V2 (changes)']=[mx(A['C'],B['C'],rws),mx(A['W2'],B['W2'],rws)]
         B=nlls(streams(lambda c,p_,f_:(c==K)&(p_>=b)));res['write: everything after the block replaced -> natural / V2 / V3 (0)']=[mx(A['N'],B['N'],rws),mx(A['W2'],B['W2'],rws),mx(A['C'],B['C'],rws)]
@@ -263,7 +268,7 @@ def run(a):
         res['read: own sentences of q* replaced -> R8c of q* (0) | R8b (0)']=[float(np.abs(R0[0]-R1_[0]).max()),float(np.abs(R0[1]-R1_[1]).max())]
         res['read: sentences of q* and partner replaced -> P2 of that pair (0) | P2 of the next pair (changes)']=[float(np.abs(R0[2][:2]-R2[2][:2]).max()),float(np.abs(R0[2][2:]-R2[2][2:]).max())]
         res['read: every fact sentence replaced -> R8b (0) | R8c (changes)']=[float(np.abs(R0[1]-R3[1]).max()),float(np.abs(R0[0]-R3[0]).max())]
-        z=a.flow_tol;ok=(res['write: V3 through the stacked forward = the clean stream (fact rows)']<=a.flow_eq and res['write: V0 through the stacked forward = the natural stream (fact rows)']<=a.flow_eq)
+        z=a.flow_tol;ok=(res['write: V3 through the stacked forward = the clean stream (fact rows)']<=a.flow_eq and res['write: V0 through the stacked forward = the natural stream (fact rows)']<=a.flow_eq and max(res['write: mean |difference| of the two equivalences (V3, V0) and mean fact-row NLL (clean, natural)'][:2])<=a.flow_eq_mean)      # the stacked and the single forward are two bf16 computations of the same quantity: real Qwen3-4B-Base, seed 231, chunk 1: fp32 max 1.5e-5 / mean 2.4e-6 (CPU 12/05), bf16 max 0.15-0.17 (GPU pod 12/05), while the levels differ by 2.4-4.0 on average (max 12-17)
         v=res['write: own earlier sentences replaced -> V2 / V3 rows of f* (0) | natural (changes)'];ok&=v[0]<=z and v[1]<=z and v[2]>10*z+1e-6
         v=res['write: other facts before the block replaced -> V3 (0) | V2 (changes)'];ok&=v[0]<=z and v[1]>10*z+1e-6
         ok&=max(res['write: everything after the block replaced -> natural / V2 / V3 (0)'])<=z
@@ -274,7 +279,7 @@ def run(a):
         json.dump(dict(seed=seed,chunk=K,fstar=fs,results=res,ok=bool(ok)),open(out/f'e59qg_flowcheck_s{seed}.json','w'),default=float);lg('QWEN GRID FLOW CHECK','OK' if ok else 'FAILED');assert ok,'flow check failed'
     if a.flow_check:
         QR.load_lora_state_(model,init);flow_check()
-        if a.flow_check==2:return
+        if a.flow_check in (2,3):return
     # ---------------- W0
     w0o=out/f'e59qg_W0_s{seed}.json'
     if not w0o.exists() or a.rerun:
@@ -308,7 +313,7 @@ def run(a):
         json.dump(dict(arm=arm,seed=seed,meta=meta,steps=steps,reads=R,extra=ex,pairs=PAIRS,final_state=final,canary=can,canary_w0=w0c,step_norm=a.step_norm,diverged=div,error=err,last8_ce=last8,sec_write=sec_write,sec=time.monotonic()-t0,args=vars(a)),open(fn,'w'),default=float);lg('wrote',fn,f'write {sec_write:.0f}s total {time.monotonic()-t0:.0f}s','DIVERGED' if div else '')
     for h in hooks:h.remove()
 def parser():
-    E,QL2=get_E();ap=E.parser();ap.add_argument('--slide-write',type=int,default=1);ap.add_argument('--no-extras',action='store_true');ap.add_argument('--no-save',action='store_true');ap.add_argument('--flow-check',type=int,default=0,help='1 = information-flow check at W0 before the run, 2 = only the check');ap.add_argument('--flow-tol',type=float,default=1e-4);ap.add_argument('--flow-eq',type=float,default=0.05);return ap
+    E,QL2=get_E();ap=E.parser();ap.add_argument('--slide-write',type=int,default=1);ap.add_argument('--no-extras',action='store_true');ap.add_argument('--no-save',action='store_true');ap.add_argument('--flow-check',type=int,default=0,help='1 = information-flow check at W0 before the run, 2 = only the check');ap.add_argument('--flow-tol',type=float,default=1e-4);ap.add_argument('--flow-eq',type=float,default=0.5);ap.add_argument('--flow-eq-mean',type=float,default=0.08);return ap
 def selftest():
     """tiny Qwen-shaped model on CPU, U12 Qwen world, 3 chunks: every arm writes with the fixed norm; chunk 0 of V3F / V2F differs from NAT (clean current chunk) while their natural-stream CE equals NAT's; V2 != V3; the summed-gradient step with one loss equals Fixed.step; all extras run and have the right shapes; information-flow checks of the reads"""
     import json,tempfile,shutil,torch
