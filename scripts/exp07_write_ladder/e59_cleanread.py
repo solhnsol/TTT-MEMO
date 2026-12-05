@@ -83,9 +83,10 @@ def run(a):
             finally:PS.PACK_SUF.clear()
         return jax.vmap(one)(ids_,tg_,mk_,pref_,seg_,loc_,hide_)
     KC=[jnp.asarray(GR.keep_clean(ch,c)) for c in cc];ONES=jnp.ones(WIN+CH,bool)
+    FIRST=np.arange(TL)<CH      # --hide-first (job 1377): the first context chunk is hidden from every question row, so that every row sees chunks 121..127 completely whatever its packing offset (see e59_nametest.py); without the flag the read is the 1375 read
     class Ctx:
         """one context token sequence (the real chunks or an altered stream); variants = {name: (clean context?, hide set)}"""
-        def __init__(self,ctx_ids,variants,qsel=None):
+        def __init__(self,ctx_ids,variants,qsel=None,first=False):
             self.qsel=list(range(len(items))) if qsel is None else list(qsel);raw_=[raw[q*NC+c] for q in self.qsel for c in range(NC)];self.variants=variants;ctx=[int(t) for t in ctx_ids];assert len(ctx)==TL
             with rt32.mesh,jax.default_matmul_precision('highest'):self.T=LD._TailCtx(rt32,ctx);self.PK=PS.Packed(self.T,raw_,GP=2)
             PK=self.PK;npad=PK.ids.shape[0];seg_np=np.asarray(PK.seg);loc_np=np.asarray(PK.loc);ids_np=np.asarray(PK.ids);qmap=[dict() for _ in range(npad)];cnt={}
@@ -93,7 +94,7 @@ def run(a):
             for c in range(PK.nchunk,npad):qmap[c]=qmap[PK.nchunk-1]
             self.VAR={};self.tailpref={}
             for name,(clean,hs) in variants.items():
-                Hv=HS[hs];pref=[];hide=np.zeros((npad,CH,Wsl),bool)
+                Hv=HS[hs]|(FIRST[None,:] if first else False);pref=[];hide=np.zeros((npad,CH,Wsl),bool)
                 with rt32.mesh,jax.default_matmul_precision('highest'):
                     for j in range(npad):
                         sj,lj=seg_np[j],loc_np[j];sf=np.concatenate([np.full(TL,-2,np.int32),sj]);mk=PS.prefix_mask(sf,Wsl)
@@ -120,10 +121,17 @@ def run(a):
                     lp=np.concatenate(o);res[nm]=np.asarray([lp[c,a_:b_].sum() for c,a_,b_ in PK.where]).reshape(len(self.qsel),NC)[:NREAD].tolist()
             del m32;return res
     real=ids0[cc[0]*CH:(cc[-1]+1)*CH]
+    if a.voffset:      # job 1377 check: with --hide-first the scores of a question do not depend on where its rows sit in the packed chunk (question 5 packed alone vs after question 4), here in the altered context of kind XM; without the flag they do
+        import e59_forminfo as FI
+        alt,_=FI.build(w,ids0,LP.tk_load(),'XM',enc);ctxm=alt[cc[0]*CH:(cc[-1]+1)*CH];R_={}
+        for nm,fl in (('hide-first',True),('raw',False)):
+            A=Ctx(ctxm,{'R8x':(True,'R8c')},[5],first=fl).score(rt.base);B=Ctx(ctxm,{'R8x':(True,'R8c')},[4,5],first=fl).score(rt.base);R_[nm]=float(np.abs(np.asarray(A['R8x'])[0]-np.asarray(B['R8x'])[1]).max());lg(f'  offset check {nm}: max abs difference of the 16 scores of question 5 between the two packings {R_[nm]:.3e} ({time.monotonic()-t_all:.0f}s)')
+            if a.out:json.dump(dict(seed=seed,results=R_,scores_alone=A['R8x'][0]),open(pathlib.Path(a.out)/f'cleanread_voffset_s{seed}.json','w'))
+        ok=R_['hide-first']<=1e-3;lg('CLEANREAD OFFSET CHECK','OK' if ok else 'FAILED',R_);assert ok;return
     if a.verify:
-        rng=np.random.default_rng(seed);V={'R8c':(True,'R8c'),'R8b':(True,'R8b'),'R8':(False,'R8')};t0=time.monotonic();QS=[4,5,6,7];qs=1;A=Ctx(real,V,QS).score(rt.base);lg(f'verify: reference context scored {time.monotonic()-t0:.0f}s (questions {QS}, q* = fact {QS[qs]})')
-        p1=real.copy();m1=fid==QS[qs];p1[m1]=rng.choice(real,int(m1.sum()));B1=Ctx(p1,V,QS).score(rt.base)
-        p2=real.copy();m2=fid>=0;p2[m2]=rng.choice(real,int(m2.sum()));B2=Ctx(p2,V,QS).score(rt.base)
+        rng=np.random.default_rng(seed);V={'R8c':(True,'R8c'),'R8b':(True,'R8b'),'R8':(False,'R8')};t0=time.monotonic();QS=[4,5,6,7];qs=1;A=Ctx(real,V,QS,first=bool(a.hide_first)).score(rt.base);lg(f'verify: reference context scored {time.monotonic()-t0:.0f}s (questions {QS}, q* = fact {QS[qs]})')
+        p1=real.copy();m1=fid==QS[qs];p1[m1]=rng.choice(real,int(m1.sum()));B1=Ctx(p1,V,QS,first=bool(a.hide_first)).score(rt.base)
+        p2=real.copy();m2=fid>=0;p2[m2]=rng.choice(real,int(m2.sum()));B2=Ctx(p2,V,QS,first=bool(a.hide_first)).score(rt.base)
         d=lambda X,Y,v,rows:float(np.abs(np.asarray(X[v])[rows]-np.asarray(Y[v])[rows]).max());oth=[q for q in range(len(QS)) if q!=qs]
         R_={'own sentences of fact q* replaced: R8c of q* (must be 0)':d(A,B1,'R8c',[qs]),'... R8c of the other questions (must change)':d(A,B1,'R8c',oth),'... R8b of all questions (must be 0)':d(A,B1,'R8b',slice(None)),'... R8 natural of q* (must change)':d(A,B1,'R8',[qs]),
             'all fact sentences replaced: R8b of all questions (must be 0)':d(A,B2,'R8b',slice(None)),'... R8c of all questions (must change)':d(A,B2,'R8c',slice(None)),'R8c vs R8b at W0 (the other facts are seen: must differ)':d(A,A,'R8c',slice(None)) if False else float(np.abs(np.asarray(A['R8c'])-np.asarray(A['R8b'])).max())}
@@ -132,18 +140,30 @@ def run(a):
         if a.out:json.dump(dict(seed=seed,k=k,qstar=qs,results=R_,ok=bool(ok),backend=jax.default_backend()),open(pathlib.Path(a.out)/f'cleanread_verify_s{seed}.json','w'))
         lg('CLEANREAD VERIFY','OK' if ok else 'FAILED',f'{time.monotonic()-t_all:.0f}s');assert ok;return
     out=pathlib.Path(a.out);SRC={x.split('=')[0]:x.split('=')[1] for x in a.srcs.split(',') if x};kinds=sorted({arm[:2] for arm in SRC if arm[:2] in ('X2','X3','X4','X5')})
-    t0=time.monotonic();CX={'real':Ctx(real,{'R8c':(True,'R8c'),'R8b':(True,'R8b')})}
-    if kinds:
+    HF=bool(a.hide_first);KL=[x for x in a.kinds.split(',') if x];t0=time.monotonic();CX={'real':Ctx(real,{'R8c':(True,'R8c'),'R8b':(True,'R8b')},first=HF)}
+    if KL:      # job 1377: EVERY arm is read in the altered context of every listed kind (variant R8x_<kind>); --repro KIND adds that kind without --hide-first (R8x_<kind>_raw = the 1375 read R8x of the arm of that kind)
         import e59_forminfo as FI
-        tkz=LP.tk_load()
-        for kd in kinds:alt,_=FI.build(w,ids0,tkz,kd,enc);CX[kd]=Ctx(alt[cc[0]*CH:(cc[-1]+1)*CH],{'R8x':(True,'R8c')})
-    lg(f'seed {seed}: contexts {list(CX)} over chunks {cc} built {time.monotonic()-t0:.0f}s')
-    def score_all(m,arm):
-        r=CX['real'].score(m)
-        for kd in kinds:
-            if arm is None or arm[:2]==kd:r['R8x' if arm is not None else 'R8x_'+kd]=CX[kd].score(m)['R8x']
-        return r
-    RES=dict(seed=seed,k=k,ctx_chunks=cc,variants=['R8c','R8b','R8x'],hidden_counts={v:HS[v].sum(1).tolist() for v in ('R8c','R8b')},cand_exposed=[True]*NEXP+[False]*(NC-NEXP),W0=score_all(rt.base,None),arms={},args=vars(a));fn=out/f'cleanread_s{seed}.json'
+        tkz=LP.tk_load();kinds=[]
+        for kd in KL:alt,_=FI.build(w,ids0,tkz,kd,enc);CX[kd]=Ctx(alt[cc[0]*CH:(cc[-1]+1)*CH],{'R8x':(True,'R8c')},first=HF)
+        if a.repro:alt,_=FI.build(w,ids0,tkz,a.repro,enc);CX[a.repro+'_raw']=Ctx(alt[cc[0]*CH:(cc[-1]+1)*CH],{'R8x':(True,'R8c')},first=False)
+        lg(f'seed {seed}: contexts {list(CX)} over chunks {cc} built {time.monotonic()-t0:.0f}s (hide-first {HF})')
+        def score_all(m,arm):
+            r=CX['real'].score(m)
+            for kd in CX:
+                if kd!='real':r['R8x_'+kd]=CX[kd].score(m)['R8x']
+            return r
+    else:
+        if kinds:
+            import e59_forminfo as FI
+            tkz=LP.tk_load()
+            for kd in kinds:alt,_=FI.build(w,ids0,tkz,kd,enc);CX[kd]=Ctx(alt[cc[0]*CH:(cc[-1]+1)*CH],{'R8x':(True,'R8c')},first=HF)
+        lg(f'seed {seed}: contexts {list(CX)} over chunks {cc} built {time.monotonic()-t0:.0f}s')
+        def score_all(m,arm):
+            r=CX['real'].score(m)
+            for kd in kinds:
+                if arm is None or arm[:2]==kd:r['R8x' if arm is not None else 'R8x_'+kd]=CX[kd].score(m)['R8x']
+            return r
+    RES=dict(seed=seed,k=k,ctx_chunks=cc,hide_first=HF,kinds=KL,variants=['R8c','R8b','R8x'],hidden_counts={v:HS[v].sum(1).tolist() for v in ('R8c','R8b')},cand_exposed=[True]*NEXP+[False]*(NC-NEXP),W0=score_all(rt.base,None),arms={},args=vars(a));fn=out/f'cleanread_s{seed}.json'
     for arm,pat in SRC.items():
         p=ROOT/pat.format(seed=seed)
         if not p.exists():lg(f'seed {seed} {arm}: source missing {p}, skipped');continue
@@ -153,5 +173,5 @@ def run(a):
         m=rd.load_state(sf,fs['_hash']);t0=time.monotonic();RES['arms'][arm]=score_all(m,arm);lg(f'seed {seed} {arm}: scored {time.monotonic()-t0:.0f}s');del m;json.dump(RES,open(fn,'w'))
     json.dump(RES,open(fn,'w'));lg('wrote',fn,f'{time.monotonic()-t_all:.0f}s')
 if __name__=='__main__':
-    ap_=argparse.ArgumentParser();ap_.add_argument('--seed',type=int,default=231);ap_.add_argument('--out');ap_.add_argument('--srcs',default='');ap_.add_argument('--k',type=int,default=127);ap_.add_argument('--final-e',type=int,default=128);ap_.add_argument('--selftest',action='store_true');ap_.add_argument('--verify',action='store_true');ap_.add_argument('--tol-same',type=float,default=1e-4);ap_.add_argument('--tol-diff',type=float,default=1e-2);a=ap_.parse_args()
+    ap_=argparse.ArgumentParser();ap_.add_argument('--seed',type=int,default=231);ap_.add_argument('--out');ap_.add_argument('--srcs',default='');ap_.add_argument('--k',type=int,default=127);ap_.add_argument('--final-e',type=int,default=128);ap_.add_argument('--selftest',action='store_true');ap_.add_argument('--verify',action='store_true');ap_.add_argument('--voffset',action='store_true');ap_.add_argument('--kinds',default='');ap_.add_argument('--hide-first',action='store_true');ap_.add_argument('--repro',default='');ap_.add_argument('--tol-same',type=float,default=1e-4);ap_.add_argument('--tol-diff',type=float,default=1e-2);a=ap_.parse_args()
     selftest() if a.selftest else run(a)
