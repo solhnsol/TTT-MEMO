@@ -160,12 +160,13 @@ def run(a):
                 while True:
                     todo=[i for i in act if len(gen[i])<len(Q[i]['gold'])]
                     if not todo:break
-                    seqs=[Q[i]['pre']+gen[i] for i in todo];B=len(seqs);L=max(len(s_) for s_ in seqs);ids=torch.full((B,L),pad,dtype=torch.long,device=dev)
-                    for j,s_ in enumerate(seqs):ids[j,:len(s_)]=torch.tensor(s_,dtype=torch.long,device=dev)
-                    qi=(T+torch.arange(L,device=dev))[:,None];kj=torch.arange(T+L,device=dev)[None,:];m=((kj<=qi)&(((qi-kj)<WIN)|(kj==0)))[None,None].expand(B,1,L,T+L)
-                    cache=DynamicCache(ddp_cache_data=[(k_.expand(B,-1,-1,-1),v_.expand(B,-1,-1,-1)) for k_,v_ in kv]);hs=fwd(ids,(T+torch.arange(L,device=dev))[None].expand(B,L),cache,m)
-                    for j,i in enumerate(todo):gen[i].append(int(head(hs[j,len(seqs[j])-1]).float().argmax()))
-                    del hs,cache
+                    for g0 in range(0,len(todo),a.readout_batch):      # batches of --readout-batch: the context KV is copied once per row (2.4 GB fp32 per row for 8192 tokens; all 16 rows at once = 39 GB ran out of memory after the NAT write, job 1379 12/05). Rows are independent, the result does not depend on the batching
+                        part=todo[g0:g0+a.readout_batch];seqs=[Q[i]['pre']+gen[i] for i in part];B=len(seqs);L=max(len(s_) for s_ in seqs);ids=torch.full((B,L),pad,dtype=torch.long,device=dev)
+                        for j,s_ in enumerate(seqs):ids[j,:len(s_)]=torch.tensor(s_,dtype=torch.long,device=dev)
+                        qi=(T+torch.arange(L,device=dev))[:,None];kj=torch.arange(T+L,device=dev)[None,:];m=((kj<=qi)&(((qi-kj)<WIN)|(kj==0)))[None,None].expand(B,1,L,T+L)
+                        cache=DynamicCache(ddp_cache_data=[(k_.expand(B,-1,-1,-1),v_.expand(B,-1,-1,-1)) for k_,v_ in kv]);hs=fwd(ids,(T+torch.arange(L,device=dev))[None].expand(B,L),cache,m)
+                        for j,i in enumerate(part):gen[i].append(int(head(hs[j,len(seqs[j])-1]).float().argmax()))
+                        del hs,cache
                 cls={i:GE.classify(gen[i],Q[i]['gold'],Q[i]['listed'],Q[i]['unlisted'],Q[i]['extra'],Q[i]['unexp']) for i in act}
                 res[str(h)]=dict(n_items=len(act),gen={str(i):gen[i] for i in act},cls={str(i):cls[i] for i in act},rates=GE.summarize(list(cls.values())) if act else None)
             del kv
@@ -202,7 +203,7 @@ def run(a):
         fix2=E.Fixed(model,a.step_norm,dev);log=[]
         for j in range(len(tail)//CH):
             rec=write_chunk(W,fix2,'NAT',j,tail,None,kk=k0+j);log.append(dict(j=j,ce=rec['ce'],grad_norm=rec['grad_norm'],applied_norm=rec['applied_norm'],raw_norm=rec['raw_norm']))
-        del fix2;return log
+        fix2.W0=None;fix2.ps=None;fix2.idx=None;del fix2;return log
     def ex_intro(arm,Wst):
         """Wst = the writer of the stream at its end (NAT) or None"""
         res={'ttt':{},'gen':{}};s0=QR.lora_state(model);res['gen']['ctx']=gen_eval()
@@ -216,12 +217,19 @@ def run(a):
         nat=arm=='NAT';var('bg',out_ids,nat,out_ids,gen=True);var('bgS',bgt,nat,bgt_ctx)
         if nat:var('bg0',out_ids,False,out_ids,gen=True);var('bgS0',bgt,False,bgt_ctx)
         del s0;return res
+    def peak(reset=True):
+        """peak GPU memory in GiB since the last reset (0 on CPU)"""
+        if dev.type!='cuda':return 0.0
+        v=torch.cuda.max_memory_allocated(dev)/2**30
+        if reset:torch.cuda.empty_cache();torch.cuda.reset_peak_memory_stats(dev)
+        return round(v,2)
     def extras(arm,Wst=None):
-        ex={};t0=time.monotonic();which=EXTRAS[arm]
-        if 'intro' in which:ex['intro']=ex_intro(arm,Wst)
-        if 'clean' in which or 'pair' in which:ex.update(ex_clean_pair(which))
-        if 'col' in which:ex['col']=ex_col()
-        lg(f'{arm} s{seed}: extras {list(ex)} ({time.monotonic()-t0:.0f}s)');return ex
+        ex={};t0=time.monotonic();which=EXTRAS[arm];pk={};peak()
+        if 'intro' in which:ex['intro']=ex_intro(arm,Wst);pk['intro']=peak()
+        if 'clean' in which or 'pair' in which:ex.update(ex_clean_pair(which));pk['clean_pair']=peak()
+        if 'col' in which:ex['col']=ex_col();pk['col']=peak()
+        ex['peak_gib']=pk
+        lg(f'{arm} s{seed}: extras {list(ex)} ({time.monotonic()-t0:.0f}s), peak GPU GiB {pk}');return ex
     def flow_check(K=1):
         """information flow at W0, chunk K (no update): replace stream tokens and see which fact-row losses / read scores move (E2E e59_grid --verify, e59_cleanread --verify, e59_nametest --verify)"""
         rng=np.random.default_rng(seed);bl=GR.blocks(chunks[K]);fs,a0,a_,b=bl[len(bl)//2];rws=np.zeros(CH,bool);rws[a0:b-1]=True;res={}
@@ -290,7 +298,7 @@ def run(a):
     for arm in a.arms.split(','):
         assert arm in GARMS,arm;fn=out/f'e59qg_{arm}_s{seed}.json'
         if fn.exists() and not a.rerun:lg('exists',fn);continue
-        QR.load_lora_state_(model,init);fix=E.Fixed(model,a.step_norm,dev);R={};t0=time.monotonic();err=None;Wst=None
+        QR.load_lora_state_(model,init);fix=E.Fixed(model,a.step_norm,dev);R={};t0=time.monotonic();err=None;Wst=None;peak()
         try:
             if arm=='ISO1':
                 for k,rec in E.run_arm(a,'ISO1',w,stream,range(nch),model,dev,a.step_norm,fix,CH,sep):
@@ -302,15 +310,18 @@ def run(a):
                     if k%16==0:lg(f'  {arm} chunk {k+1}/{nch} ce {rec["ce"]:.3f} fact_ce {rec.get("fact_ce",float("nan")):.3f} ({time.monotonic()-t0:.0f}s)')
                     if (k+1) in reads:R[str(k+1)]=r1(k+1);lg(f'{arm} s{seed}: exposure {k+1} read ({time.monotonic()-t0:.0f}s)')
         except FloatingPointError as ex_:err=repr(ex_)
-        sec_write=time.monotonic()-t0;can=float(CB.canary(model,canids,dev,rd));steps=fix.steps;last8=float(np.mean([e['ce'] for e in steps[-8:]])) if steps else float('nan');nf=err is None and all(math.isfinite(e[kk]) for e in steps for kk in ('ce','grad_norm','applied_norm'));div=bool((not nf) or last8>4.0 or can-w0c>1.0)
+        sec_write=time.monotonic()-t0;pk_write=peak();can=float(CB.canary(model,canids,dev,rd));steps=fix.steps;last8=float(np.mean([e['ce'] for e in steps[-8:]])) if steps else float('nan');nf=err is None and all(math.isfinite(e[kk]) for e in steps for kk in ('ce','grad_norm','applied_norm'));div=bool((not nf) or last8>4.0 or can-w0c>1.0)
         st=QR.lora_state(model);sf=out/'states'/f'final_{arm}_s{seed}.pt';hs_=hashlib.sha256()
         for n_ in sorted(st):hs_.update(st[n_].numpy().tobytes())
         if not a.no_save:torch.save(st,sf)
         final=dict(_file=str(sf) if not a.no_save else None,_hash=hs_.hexdigest());ex={}
+        fix.W0=None;fix.ps=None;fix.idx=None;del fix      # the step records are in `steps`; the copy of the start weights (2.7 GB) is not needed for the reads
+        if Wst is not None:Wst.chains['C']=[];Wst.chunks=[]      # the natural chain is kept for the intro read, the clean chain is not used any more
+        peak()
         if err is None and not a.no_extras:
             ex=extras(arm,Wst);QR.load_lora_state_(model,st)
-        del st,fix,Wst
-        json.dump(dict(arm=arm,seed=seed,meta=meta,steps=steps,reads=R,extra=ex,pairs=PAIRS,final_state=final,canary=can,canary_w0=w0c,step_norm=a.step_norm,diverged=div,error=err,last8_ce=last8,sec_write=sec_write,sec=time.monotonic()-t0,args=vars(a)),open(fn,'w'),default=float);lg('wrote',fn,f'write {sec_write:.0f}s total {time.monotonic()-t0:.0f}s','DIVERGED' if div else '')
+        del st,Wst
+        json.dump(dict(arm=arm,seed=seed,meta=meta,steps=steps,reads=R,extra=ex,pairs=PAIRS,final_state=final,canary=can,canary_w0=w0c,step_norm=a.step_norm,diverged=div,error=err,last8_ce=last8,sec_write=sec_write,peak_gib_write=pk_write,sec=time.monotonic()-t0,args=vars(a)),open(fn,'w'),default=float);lg('wrote',fn,f'write {sec_write:.0f}s (peak GPU {pk_write} GiB) total {time.monotonic()-t0:.0f}s','DIVERGED' if div else '')
     for h in hooks:h.remove()
 def parser():
     E,QL2=get_E();ap=E.parser();ap.add_argument('--slide-write',type=int,default=1);ap.add_argument('--no-extras',action='store_true');ap.add_argument('--no-save',action='store_true');ap.add_argument('--flow-check',type=int,default=0,help='1 = information-flow check at W0 before the run, 2 = only the check');ap.add_argument('--flow-tol',type=float,default=1e-4);ap.add_argument('--flow-eq',type=float,default=0.5);ap.add_argument('--flow-eq-mean',type=float,default=0.08);return ap
