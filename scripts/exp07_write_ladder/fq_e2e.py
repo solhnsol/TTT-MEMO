@@ -78,6 +78,27 @@ def load_grid():
     src=open(HERE/'e59_grid.py').read();old="==list(range(32)),'every fact exactly once per chunk'";assert src.count(old)==1,'e59_grid.py changed: the patch point is gone'
     src=src.replace(old,"==list(range(len(w['facts']))),'every fact exactly once per chunk'")
     return src
+# Hans 12/06 11:37 KST "1 2 4 고고" (time cuts): (1) the intro background is the WEB8 text only (no SQuAD TTT; the saved after-TTT weights NATbg / NATbg0 / ISO1bg are after the web TTT), (2) W0 reads only where a baseline is needed (R1 and the collision read; plus the cheap W0 web-context read of the intro and the W0 MCQ), (4) clean rereads only V2F / V3F (job file). Textual patches applied when the read scripts are loaded (the files on disk are unchanged; every patch must match exactly once).
+PATCHES={
+ 'e59_intro.py':[
+  ("t0=time.monotonic();m2,log=T['ttt'](m,T['tail'],NW,0);RES['ttt']['W0|bg']=log;RES['W0']['bg']=r1(P,m2).tolist();del m2","t0=time.monotonic()"),
+  ("RES['W0']['ctxS']=r1(PS_,m).tolist();m2,log=T['ttt'](m,T['bgt'],NW,0);RES['ttt']['W0|bgS']=log;RES['W0']['bgS']=r1(PS_,m2).tolist();del m2","RES['W0']['ctxS']=r1(PS_,m).tolist()"),
+  ("""lg(f'  intro W0: bg / bgS TTT and reads {time.monotonic()-t0:.0f}s; W0 bg-TTT CE {[round(x["ce"],3) for x in RES["ttt"]["W0|bg"]]}')""","""lg(f'  intro W0: web-context read only {time.monotonic()-t0:.0f}s')"""),
+  ("m2=run(T['tail'],nat,'bg');rd_['bg']=r1(P,m2).tolist()","rd_['ctxS']=r1(T['PS'],m).tolist();m2=run(T['bgt'],nat,'bg');rd_['bg']=r1(T['PS'],m2).tolist()"),
+  ("'dS1':(np.asarray(rd_['bg'])-T['W0S']).tolist()","'dS1':(np.asarray(rd_['bg'])-np.asarray(RES['W0']['ctxS'])).tolist()"),
+  ("m2=run(T['tail'],False,'bg0');rd_['bg0']=r1(P,m2).tolist()","m2=run(T['bgt'],False,'bg0');rd_['bg0']=r1(T['PS'],m2).tolist()"),
+  ("'dS1':(np.asarray(rd_['bg0'])-T['W0S']).tolist()","'dS1':(np.asarray(rd_['bg0'])-np.asarray(RES['W0']['ctxS'])).tolist()"),
+  ("PS_=T['PS'];rd_['ctxS']=r1(PS_,m).tolist();m2=run(T['bgt'],nat,'bgS');rd_['bgS']=r1(PS_,m2).tolist();del m2","pass"),
+  ("if nat:m2=run(T['bgt'],False,'bgS0');rd_['bgS0']=r1(PS_,m2).tolist();del m2","pass")],
+ 'e59_cleanread.py':[("W0=score_all(rt.base,None),","W0=None,")],
+ 'e59_nametest.py':[("RES['pair']['W0']=pair_all(W0_32,None)","RES['pair']['W0']=None")],
+ 'e59_geneval.py':[("W0=evaluate(rt.base),arms={}","W0=None,arms={}"),("lg(f'seed {seed} W0:',{h:RES['W0'][h]['rates'] for h in RES['W0']})","lg(f'seed {seed} W0: not read (time cut 12/06)')")],
+}
+def patched_source(name):
+    src=open(HERE/name).read()
+    for old,new in PATCHES.get(name,[]):
+        assert src.count(old)==1,(name,'patch point missing or not unique',old[:80]);src=src.replace(old,new)
+    return src
 def run_grid(argv):
     src=load_grid();sys.argv=[str(HERE/'e59_grid.py')]+argv;g={'__name__':'__main__','__file__':str(HERE/'e59_grid.py')};exec(compile(src,str(HERE/'e59_grid.py'),'exec'),g)
 def run_cbo(argv):
@@ -124,7 +145,8 @@ def selftest():
             for d in ap[k]:
                 s0,e0=d['span'];assert all(s0<=p<e0 for p in d['place']),('answer outside its sentence',lab,k,d)
         tot+=1
-    print(f'fq_e2e selftest ok: {tot} worlds, 16 x 16 items (12 exposed + 4 never exposed, 3 tokens each), stream sha, answer positions inside the sentences, grid masks on FQ chunks')
+    for nm in PATCHES:patched_source(nm)
+    print(f'fq_e2e selftest ok (read-script patches apply): {tot} worlds, 16 x 16 items (12 exposed + 4 never exposed, 3 tokens each), stream sha, answer positions inside the sentences, grid masks on FQ chunks')
 if __name__=='__main__':
     mode=sys.argv[1] if len(sys.argv)>1 else 'selftest';argv=sys.argv[2:]
     if mode=='selftest':selftest()
@@ -134,5 +156,5 @@ if __name__=='__main__':
         elif mode=='cbo':run_cbo(argv)
         elif mode=='w0':w0(argv)
         elif mode=='run':
-            sys.argv=[str(HERE/argv[0])]+argv[1:];runpy.run_path(str(HERE/argv[0]),run_name='__main__')      # any read script with the U12 setup (e59_intro / e59_cleanread / e59_nametest / e59_geneval / fq_mcq_read)
+            sys.argv=[str(HERE/argv[0])]+argv[1:];g={'__name__':'__main__','__file__':str(HERE/argv[0])};exec(compile(patched_source(argv[0]),str(HERE/argv[0]),'exec'),g)      # any read script with the U12 setup (e59_intro / e59_cleanread / e59_nametest / e59_geneval / fq_mcq_read)
         else:raise SystemExit(f'unknown mode {mode}')
