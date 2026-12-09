@@ -51,9 +51,10 @@ RES={'U12':[],'FQA':[]}
 # ---- U12 worlds
 import e59_u12 as U
 U.install();import gen_facts as G
-enc=G.load_enc(ROOT+'data/tokenizer/llama3/tokenizer.json');bgp=G.default_bg();QF=__import__('gen_world_ctl').QFRAMES
+import e55_run as R55,e57_syn_pass as SP,e57_oracle_run as OR
+enc=G.load_enc(ROOT+'data/tokenizer/llama3/tokenizer.json');QF=__import__('gen_world_ctl').QFRAMES;_ro=list(OR.register_cell(U.CELL)['read_apps'])
 for seed in (231,232,233,234):
-    w=G.cell_world(seed,'u12_k32',enc,bgp,decoys=('names',));ch=G.realize(w)
+    enc,w,_tf=R55.build(SP.synth_args(seed,U.CELL),seed,read_apps=set(_ro),arms=['NAT']);ch=G.realize(w)      # 12/09 fix: the real build call (bg='pool' = the book pool of the runs); 12/07 version used G.default_bg() (synthetic filler) for the background statistics
     fx={f['id']:f for f in w['facts']};ids=lambda f:int(f)
     prefix={f:QF[int(f)%len(QF)].format(X=fx[str(f)]['X'] if str(f) in fx else fx[f]['X']) for f in range(16)}
     gold={f:(fx[str(f)] if str(f) in fx else fx[f])['P'] for f in range(16)}
