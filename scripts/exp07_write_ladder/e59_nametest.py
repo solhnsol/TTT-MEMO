@@ -152,7 +152,7 @@ def run(a):
     out=pathlib.Path(a.out);fn=out/f'nametest_s{seed}.json';parse=lambda s:{x.split('=')[0]:x.split('=')[1] for x in s.split(',') if x};PSRC=parse(a.pair_srcs);CSRC=parse(a.col_srcs)
     RES=dict(seed=seed,k=k,ctx_chunks=cc,pairs=PAIRS,cand_fact=[items[f]['cand_fact'] for f in range(NREAD)],pair={'W0':{},'arms':{}},col={'variants':['C0','CU','CE'],'ctx_index':{'C0':0,'CU':NEXP,'CE':1},'W0':{},'arms':{}},args=vars(a))
     if PSRC:
-        kinds=sorted({arm[:2] for arm in PSRC if arm[:2] in ('X2','X3','X4','X5')});t0=time.monotonic();CX={'real':PairCtx(real,{'P2':'pair','P2b':'all'},PAIRS)}
+        kinds=sorted({arm[:2] for arm in PSRC if arm[:2] in ('X2','X3','X4','X5','XL')});t0=time.monotonic();CX={'real':PairCtx(real,{'P2':'pair','P2b':'all'},PAIRS)}
         for kd in kinds:alt,_=FI.build(w,ids0,tkz,kd,enc);CX[kd]=PairCtx(alt[cc[0]*CH:(cc[-1]+1)*CH],{'P2x':'pair'},PAIRS)
         lg(f'seed {seed}: pair contexts {list(CX)} built {time.monotonic()-t0:.0f}s ({len(PAIRS)} pairs)')
         def pair_all(m32,arm):
