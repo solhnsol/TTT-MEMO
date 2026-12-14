@@ -105,6 +105,16 @@ class Tools:
 def to32_state(st):
     import jax,jax.numpy as jnp
     return jax.tree.map(lambda x:x.astype(jnp.float32) if hasattr(x,'dtype') and jnp.issubdtype(x.dtype,jnp.floating) else x,st)
+def gpu_mem():
+    """device memory in use / peak (GiB) if the allocator reports it"""
+    try:
+        import jax;st=jax.devices()[0].memory_stats() or {};d={k:round(st[k]/2**30,1) for k in ('bytes_in_use','peak_bytes_in_use','bytes_limit') if k in st}
+    except Exception:d={}
+    if not d:      # the platform allocator reports no stats: ask the driver
+        import subprocess
+        try:d={'nvidia_smi_used_GiB':round(float(subprocess.run(['nvidia-smi','--query-gpu=memory.used','--format=csv,noheader,nounits'],capture_output=True,text=True,timeout=20).stdout.split()[0])/1024,1)}
+        except Exception as e:d={'n/a':str(e)[:40]}
+    return d
 def tree_hash(x):
     import jax
     h=hashlib.sha256()
@@ -129,6 +139,7 @@ class Reader:
                 ids,seg,p=chunk_arrays(ctx,pk);tg=np.concatenate([ids[1:],[self.eos]]).astype(np.int32)
                 pref=self.T.prefix_pos(base,jnp.asarray(ids),Kw,Vw,jnp.asarray(cstart+p),jnp.asarray(seg),wpos)
                 lp,am=self.T.suffix_pos(mm,stx,jnp.asarray(ids),jnp.asarray(tg),pref,jnp.asarray(p),jnp.asarray(seg));LP.append(np.asarray(lp));AM.append(np.asarray(am))
+        del mm,stx,Kw,Vw,pref
         sc=np.asarray([LP[c][r+a:r+b].sum() for c,a,b in where]);out=dict(S=sc.reshape(-1,self.NC) if rows is None else sc)
         if rows is None:
             g=[where[i*self.NC] for i in range(self.n_items)];out['top2']=[[int(AM[c][r+a]),int(AM[c][r+a+1]) if a+1<b else -1] for c,a,b in g]
@@ -154,8 +165,9 @@ def run(a):
     lg=lambda *x:print(*x,flush=True);seed=a.seed;arm=a.arm;out=pathlib.Path(a.out);out.mkdir(parents=True,exist_ok=True);t_all=time.monotonic()
     import jax,jax.numpy as jnp,e59_onlinenll as ON,e55_iso as ISO,e55_run as R55,e55_read as R,e55_gpu as RG,gen_facts as G,e59_u12 as U
     from e59_kvpos2 import items2
-    P,smoke_chunks=plan(arm,a.smoke);w,ids0,sha,ap=ON.world(seed);MEN=mention_positions(ap,NCH)
     CAP={}
+    LD0,_s30,_C0=R55.lab();_rf=LD0.runtime_fp32;LD0.runtime_fp32=lambda *aa,**kk:CAP.setdefault('rt32',_rf(*aa,**kk))      # ONE fp32 model copy per process: the write script's and phase 2's runtime_fp32() return the same object
+    P,smoke_chunks=plan(arm,a.smoke);w,ids0,sha,ap=ON.world(seed);MEN=mention_positions(ap,NCH)
     # ---------------- phase 1: the stored write with the online reader kept alive
     class KeepReader(ON.Reader):
         def step(self,m):
@@ -185,8 +197,9 @@ def run(a):
         ISO.Iso55.set_inner=orig;RDR=CAP['R'];rt=CAP['rt'];m=CAP['m'];LD,_s3,_C=R55.lab();assert RDR.k==NCH
         if arm=='ISO1':
             r_=json.load(open(out/f'cbo_s{seed}.json'));assert all(e['n_packed']==1 for e in r_['arms']['ISO1']['steps']),'ISO1: one packed step per chunk is required for the reader hook'
+    RDR.pref=None;RDR.seq=None;ON.SHARED.clear()      # the stream-only natural prefix of the phase-1 reader (device) is not needed any more: phase 2 builds its own over stream + tail
     import gc,contextlib;gc.collect()      # phase-1 closures (Packed readers, fp32 runtime of the write script) before the read runtime is built
-    lg(f'seed {seed} {arm}: phase 1 done ({time.monotonic()-t_all:.0f}s); stream online NLL (all) {float(RDR.nll[RDR.valid].mean()):.4f}')
+    lg(f'seed {seed} {arm}: phase 1 done ({time.monotonic()-t_all:.0f}s); stream online NLL (all) {float(RDR.nll[RDR.valid].mean()):.4f}; GPU {gpu_mem()}')
     # ---------------- reader tools, rows, tails
     rt32=LD.runtime_fp32()      # built outside any mesh, as in the stored scripts
     MESH=contextlib.ExitStack();MESH.enter_context(rt.mesh)      # phase 2 runs entirely inside the runtime mesh (the model's attention uses with_sharding_constraint; the engine calls everything under rt.mesh); the inner 'with rt.mesh' blocks are re-entrant
@@ -219,7 +232,7 @@ def run(a):
         win=lambda cs:(Kh[:,cs-W-lo:cs-lo],Vh[:,cs-W-lo:cs-lo])
         mask=np.zeros(total*CH,bool);mask[:total*CH-1]=True;seq=rt.seq(ids_full,mask=mask)
         with rt.mesh:pref=rt.prefix(rt.base,seq)
-        lg(f'  tail {tail}: {nt} chunks, record + prefix {time.monotonic()-t0:.0f}s')
+        lg(f'  tail {tail}: {nt} chunks, record + prefix {time.monotonic()-t0:.0f}s, GPU {gpu_mem()}')
         for cond in ('ga','na'):
             pts=P.get((tail,cond))
             if not pts:continue
@@ -237,7 +250,7 @@ def run(a):
                     else:
                         v=np.asarray(ch.loss_masks,np.float32);g,nll,stn=T.grad(mm,st,ch,pc,jnp.asarray(v/v.sum()));newp,gn,coef=L.sgd_apply(mm,st_all,g);del g;un=L.norm_between(newp,mm);mm=L.set_inner(mm,newp);st=stn
                         logs.append(dict(c=c,ce=float((np.asarray(nll)*v).sum()/v.sum()),gnorm=float(gn),coef=float(coef),update_norm=un))
-            RES['ttt'][f'{tail}|{cond}']=logs;lg(f'  {tail}|{cond}: {len(pts)} reads, {len(logs)} tail chunks, {time.monotonic()-t1:.0f}s');save()
+            RES['ttt'][f'{tail}|{cond}']=logs;lg(f'  {tail}|{cond}: {len(pts)} reads, {len(logs)} tail chunks, {time.monotonic()-t1:.0f}s, GPU {gpu_mem()}');save()
         if tail=='S':
             # (ga) contrasts: cut reads, R1 check, bf16 re-read; read checks at r = 0 / 256 / 896: engine match, true append, packed = single
             def fresh(ctx_ids):
