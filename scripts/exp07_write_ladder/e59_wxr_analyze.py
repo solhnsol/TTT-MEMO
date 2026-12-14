@@ -91,3 +91,31 @@ if P:
                 if s not in P or x not in P[s]['arms'] or v not in P[s]['arms'][x] or w0(s,x,v) is None:dd.append(np.nan);acc.append(np.nan);continue
                 A=np.asarray(P[s]['arms'][x][v],float);Wz=np.asarray(w0(s,x,v),float);dA=A[:,0]-A[:,1];dW=Wz[:,0]-Wz[:,1];dd.append((dA-dW).mean());acc.append(float((dA>0).mean()))
             if not all(np.isnan(dd)):print(f'  {x:4s} {v:4s}: D arm - W0 {tci(dd)} | pair accuracy {tci(acc)} | source {[P[s]["src"].get(x) for s in SEEDS if s in P]}')
+
+    # pair reads as a 4 x 4 (write condition x context): B = P2b, O = P2 (real context), N / L = the X2 / XL pair context (P2x of the arm whose own kind it is, or P2x_<kind> if a later read stores it for other arms); missing combinations stay empty
+    KIND={'N':'X2','L':'XL'}
+    def pval(s,w,r,acc=False):
+        x=W[w]
+        if s not in P or x not in P[s]['arms']:return np.nan
+        arm=P[s]['arms'][x]
+        if r=='B':v='P2b'
+        elif r=='O':v='P2'
+        else:
+            kd=KIND[r];v='P2x' if (x[:2]==kd and 'P2x' in arm) else (f'P2x_{kd}' if f'P2x_{kd}' in arm else None)
+        if v is None or v not in arm:return np.nan
+        wk=v if v not in ('P2x',) else f'P2x_{x[:2]}'
+        Wd=P[s]['W0'];src=P[s]['src'].get(x);Wv=Wd.get(wk+'@1376') if src=='1376' else Wd.get(wk)
+        if Wv is None:return np.nan
+        A=np.asarray(arm[v],float);Wz=np.asarray(Wv,float);dA=A[:,0]-A[:,1]
+        return float((dA>0).mean()) if acc else float((dA-(Wz[:,0]-Wz[:,1])).mean())
+    PM=lambda w,r:np.array([pval(s,w,r) for s in SEEDS])
+    print('== pair read 4 x 4 (D arm - W0; rows = write condition, columns = context B=P2b | N=P2x(X2) | L=P2x(XL) | O=P2; empty = not read)')
+    for w in SYM:print(f'    {w}={W[w]:4s} '+' | '.join(tci(PM(w,r)) if not np.all(np.isnan(PM(w,r))) else '      -' for r in SYM))
+    print('  pair-read match effects: pair | read a: P(a,a)-P(a,b) | read b: P(b,b)-P(b,a) | write@a: P(a,a)-P(b,a) | write@b: P(b,b)-P(a,b) | interaction (empty if a cell is missing)')
+    f_=lambda x:tci(x) if not np.all(np.isnan(x)) else '      -'
+    for nm,x,y in PAIRS:
+        print(f'    {nm} {x}-{y}: {f_(PM(x,x)-PM(x,y))} | {f_(PM(y,y)-PM(y,x))} | {f_(PM(x,x)-PM(y,x))} | {f_(PM(y,y)-PM(x,y))} | {f_(PM(x,x)-PM(x,y)+PM(y,y)-PM(y,x))}')
+    if R127:
+        print('  side by side per cell (k = 127): matched binding || pair read D arm - W0 | pair accuracy')
+        for w in SYM:
+            for r in SYM:print(f'    {W[w]:4s} @ {r}: {tci(val(R127,W[w],C[r],"bind"))} || {f_(PM(w,r))} | {f_(np.array([pval(s,w,r,True) for s in SEEDS]))}')
