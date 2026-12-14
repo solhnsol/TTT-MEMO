@@ -185,10 +185,12 @@ def run(a):
         ISO.Iso55.set_inner=orig;RDR=CAP['R'];rt=CAP['rt'];m=CAP['m'];LD,_s3,_C=R55.lab();assert RDR.k==NCH
         if arm=='ISO1':
             r_=json.load(open(out/f'cbo_s{seed}.json'));assert all(e['n_packed']==1 for e in r_['arms']['ISO1']['steps']),'ISO1: one packed step per chunk is required for the reader hook'
-    import gc;gc.collect()      # phase-1 closures (Packed readers, fp32 runtime of the write script) before the read runtime is built
+    import gc,contextlib;gc.collect()      # phase-1 closures (Packed readers, fp32 runtime of the write script) before the read runtime is built
     lg(f'seed {seed} {arm}: phase 1 done ({time.monotonic()-t_all:.0f}s); stream online NLL (all) {float(RDR.nll[RDR.valid].mean()):.4f}')
     # ---------------- reader tools, rows, tails
-    rt32=LD.runtime_fp32();rd=RG.Reader55(rt,rt32,LD.packing,LD._TailCtx,LD.reuse.get_filter_spec,LD.reuse._hash_pytree,LD.jax,LD.eqx,LD.jnp)
+    rt32=LD.runtime_fp32()      # built outside any mesh, as in the stored scripts
+    MESH=contextlib.ExitStack();MESH.enter_context(rt.mesh)      # phase 2 runs entirely inside the runtime mesh (the model's attention uses with_sharding_constraint; the engine calls everything under rt.mesh); the inner 'with rt.mesh' blocks are re-entrant
+    rd=RG.Reader55(rt,rt32,LD.packing,LD._TailCtx,LD.reuse.get_filter_spec,LD.reuse._hash_pytree,LD.jax,LD.eqx,LD.jnp)
     enc=G.load_enc(str(ROOT/'data/tokenizer/llama3/tokenizer.json'));UX=G.fresh_places(w,enc,4);G.build_items=lambda ww:items2(ww,UX);items=R.plan(w,enc)['items'];raw=R55.rows_for(LD,rt,items);RG.check_rows(raw,len(items),G.NCAND)
     T=Tools(rt);RDX=Reader(T,rt,rt32,rd,raw[:NREAD*16],rt.eos,lg);L=ISO.Iso55(rt,save_dir=None,canary=None);st_all=LD.clone_state(rt.state_all)
     fb=R55.forbid_list(w);nS=(smoke_chunks or S_CH)*CH;nB=(smoke_chunks or B_CH)*CH
@@ -211,7 +213,9 @@ def run(a):
         return [int(offs+span_off[f]-max(MEN[f])) for f in range(NREAD)]
     for tail in [x for x in ('S','B') if x in tails]:
         ids_full=np.concatenate([ids0[:NCH*CH],np.asarray(tails[tail],np.int64)]);nt=len(tails[tail])//CH;total=NCH+nt
-        t0=time.monotonic();Kh,Vh,_h=L.record(ids_full);lo=(NCH-NW)*CH;Kh=np.ascontiguousarray(Kh[:,lo:]);Vh=np.ascontiguousarray(Vh[:,lo:]);del _h
+        t0=time.monotonic()
+        with rt.mesh:Kh,Vh,_h=L.record(ids_full)
+        lo=(NCH-NW)*CH;Kh=np.ascontiguousarray(Kh[:,lo:]);Vh=np.ascontiguousarray(Vh[:,lo:]);del _h
         win=lambda cs:(Kh[:,cs-W-lo:cs-lo],Vh[:,cs-W-lo:cs-lo])
         mask=np.zeros(total*CH,bool);mask[:total*CH-1]=True;seq=rt.seq(ids_full,mask=mask)
         with rt.mesh:pref=rt.prefix(rt.base,seq)
@@ -237,7 +241,9 @@ def run(a):
         if tail=='S':
             # (ga) contrasts: cut reads, R1 check, bf16 re-read; read checks at r = 0 / 256 / 896: engine match, true append, packed = single
             def fresh(ctx_ids):
-                n=len(ctx_ids)//CH;assert n*CH==len(ctx_ids);Kc,Vc,_=L.record(np.asarray(ctx_ids,np.int64));mk=np.ones(n*CH,bool);sq=rt.seq(np.asarray(ctx_ids,np.int64),mask=mk)
+                n=len(ctx_ids)//CH;assert n*CH==len(ctx_ids)
+                with rt.mesh:Kc,Vc,_=L.record(np.asarray(ctx_ids,np.int64))
+                mk=np.ones(n*CH,bool);sq=rt.seq(np.asarray(ctx_ids,np.int64),mask=mk)
                 with rt.mesh:pf=rt.prefix(rt.base,sq);s=LD.clone_state(rt.state_suffix)
                 with rt.mesh:
                     for j in range(n):_n,s=T.fwd(m,s,rt.chunk(sq,j),pf[j*CH:(j+1)*CH])
@@ -266,7 +272,7 @@ def run(a):
             b16=RDX.read(m,st0,Kw,Vw,cs0,[],fp32=False,rows=[raw[0]]);RES['checks']['true_append_bf16_max_abs']=float(abs(float(lp_a[ra:rb].sum())-float(b16['S'][0])));del pf
             lg('  checks',{k:v for k,v in RES['checks'].items()})
         del Kh,Vh,pref;save()
-    RES['sec']=time.monotonic()-t_all;save();ck=RES['checks']
+    MESH.close();RES['sec']=time.monotonic()-t_all;save();ck=RES['checks']
     bad=[k for k,ok in (('engine_match_max_abs',all(v<=a.tol_engine for v in ck.get('engine_match_max_abs',{0:0}).values())),('packed_vs_single_max_abs',all(v<=a.tol_pack for v in ck.get('packed_vs_single_max_abs',{0:0}).values()))) if not ok]
     lg('wrote',fn,f'{RES["sec"]:.0f}s');assert not bad,('evict checks failed',bad,ck)
 def selftest():
