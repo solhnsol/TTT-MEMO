@@ -90,7 +90,12 @@ if P:
             for s in SEEDS:
                 if s not in P or x not in P[s]['arms'] or v not in P[s]['arms'][x] or w0(s,x,v) is None:dd.append(np.nan);acc.append(np.nan);continue
                 A=np.asarray(P[s]['arms'][x][v],float);Wz=np.asarray(w0(s,x,v),float);dA=A[:,0]-A[:,1];dW=Wz[:,0]-Wz[:,1];dd.append((dA-dW).mean());acc.append(float((dA>0).mean()))
-            if not all(np.isnan(dd)):print(f'  {x:4s} {v:4s}: D arm - W0 {tci(dd)} | pair accuracy {tci(acc)} | source {[P[s]["src"].get(x) for s in SEEDS if s in P]}')
+            lv=[];lw=[]
+            for s in SEEDS:
+                if s not in P or x not in P[s]['arms'] or v not in P[s]['arms'][x] or w0(s,x,v) is None:lv.append([np.nan,np.nan]);lw.append([np.nan,np.nan]);continue
+                A=np.asarray(P[s]['arms'][x][v],float);Wz=np.asarray(w0(s,x,v),float);lv.append([A[:,0].mean(),A[:,1].mean()]);lw.append([Wz[:,0].mean(),Wz[:,1].mean()])
+            lv=np.asarray(lv);lw=np.asarray(lw)
+            if not all(np.isnan(dd)):print(f'  {x:4s} {v:4s}: D arm - W0 {tci(dd)} | pair accuracy {tci(acc)} || LEVEL arm own / partner {tci(lv[:,0])} / {tci(lv[:,1])} | W0 own / partner {tci(lw[:,0])} / {tci(lw[:,1])} | source {[P[s]["src"].get(x) for s in SEEDS if s in P]}')
 
     # pair reads as a 4 x 4 (write condition x context): B = P2b, O = P2 (real context), N / L = the X2 / XL pair context (P2x of the arm whose own kind it is, or P2x_<kind> if a later read stores it for other arms); missing combinations stay empty
     KIND={'N':'X2','L':'XL'}
