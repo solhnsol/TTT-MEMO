@@ -6,12 +6,13 @@
 Rare case (16 of 4096 sentences per seed): an entity at the very start of a sentence has no leading space and may have 3 tokens; the replacement then uses its tokenisation without the leading space when the length fits, else the leading-space tokens cut / padded (last token repeated) to the original length.
   X5  NEITHER (job 1375, Hans 12/04): every token of the sentence, names and places included, is replaced by a contiguous run of background tokens (the X3 rule applied to the whole span): something unrelated sits where the other facts were.
   Frame x word 2 x 2 for reading the X2F weights (job 1377, E59 [S0504-FRAMEREAD]; never used for writing): X2 = the nouns and the frames X2F saw while writing; XN = NEW nouns (a second set of animal / plant nouns, one per name and per place, sharing no token with a name, a place or a noun of the first set) in the same frames; XF = the same nouns in NEW frames; XM = new nouns in new frames. A new frame keeps the sentence span and the positions of the two noun slots: the tokens before / between / after the slots are replaced by ledger-style phrases of exactly the same token counts (opening, link and ending composed from the small lists below; none of their 3-word sequences occurs in the 300 writing frames or the 3 question frames).
+  Fixed ledger frame bank (job 1387 Write x Read, E59 [S1214-WXR], Hans 12/14 23:43 KST): XL = the X2 nouns (first set) in a NEW frame that is FIXED per writing frame, XK = the XN nouns (second set) in the same fixed frames. The pre / mid / post parts of the new frame of writing frame number fr (chunks[k]['sents'][.]['frame']) with token lengths L are random.Random(f'E59forminfo|bank|{fr}|{part}|{L}').choice(newframe_pools[part][L]) (no seed, chunk or fact in the key: every sentence written with frame fr gets the same new frame whenever its slot lengths agree).
   build(world, ids, tk, kind, enc=None) -> (alt ids np.int64, info dict) ; python3 e59_forminfo.py --selftest [--seed 231]"""
 import sys,pathlib,random
 import numpy as np
 HERE=pathlib.Path(__file__).resolve().parent;ROOT=HERE.parents[1]
 for p in (HERE,HERE/'e57',ROOT/'scripts/exp04_what_ttt_retains',ROOT/'scripts/exp05_write_dynamics'):sys.path.insert(0,str(p))
-CH=1024;KINDS=('X1','X2','X3','X4','X5','XN','XF','XM')
+CH=1024;KINDS=('X1','X2','X3','X4','X5','XN','XF','XM','XL','XK')
 NOUNS="""sparrow badger heron thistle bramble nettle juniper hemlock walnut turnip parsnip radish marigold primrose foxglove lavender mackerel herring pheasant partridge weasel hedgehog squirrel magpie cuckoo starling beetle cricket hornet mussel oyster lobster salmon otter stoat ferret raven falcon kestrel buzzard plover curlew lapwing thrush linnet wagtail acorn chestnut hazel willow poplar sycamore hawthorn bracken heather clover sorrel fennel parsley barley millet mustard quince damson gooseberry bilberry mulberry cabbage celery lettuce spinach garlic rhubarb pumpkin cucumber tulip daffodil bluebell cowslip buttercup dandelion honeysuckle jasmine peony poppy violet orchid lilac magnolia hyacinth crocus snowdrop carnation geranium mole vole shrew newt toad adder viper lizard tortoise pigeon gander gosling cygnet rooster pullet heifer bullock donkey pony mare stallion terrier spaniel mastiff tabby kitten moth gnat wasp midge earwig weevil aphid slug snail limpet whelk cockle prawn shrimp trout perch pike carp bream minnow eel dolphin porpoise walrus seal gull tern puffin gannet cormorant osprey harrier owl owlet swallow swift martin wren robin finch bunting pipit lark dove rook jackdaw crow jay moss lichen fern ivy holly yew larch spruce cedar birch alder aspen maple laurel myrtle privet rowan elm beech oak reed rush sedge mint sage thyme dill chive leek onion carrot beet turnip marrow gourd melon plum pear cherry apricot peach fig grape currant bramble sloe hop flax hemp rye oat wheat vetch lupin teasel burdock yarrow tansy comfrey mallow campion speedwell saxifrage celandine anemone columbine larkspur lupine nasturtium petunia begonia fuchsia dahlia zinnia aster""".split()
 def _tok(tk):return lambda t:tk.encode(t,add_special_tokens=False).ids
 NOUNS2="""antelope armadillo baboon bison buffalo camel caribou cheetah chipmunk cougar coyote crocodile gazelle gerbil giraffe gopher gorilla hamster hyena iguana jackal jaguar kangaroo koala lemming leopard llama lynx marmot meerkat mongoose muskrat ocelot opossum panther platypus porcupine raccoon reindeer salamander skunk tapir wallaby warthog wolverine wombat albatross bittern blackbird bullfinch canary chaffinch condor cockatoo dunlin egret flamingo goldfinch grouse guillemot kingfisher kittiwake mallard moorhen nightingale oriole ostrich parakeet peacock pelican penguin ptarmigan quail redstart sandpiper skylark sparrowhawk stork toucan turnstone vulture warbler waxwing whimbrel woodcock woodpecker yellowhammer anchovy barnacle catfish cuttlefish flounder haddock halibut jellyfish kipper lamprey mullet octopus pilchard sardine scallop seahorse starfish stickleback sturgeon swordfish tadpole turbot whiting bumblebee butterfly caterpillar centipede cockroach dragonfly firefly grasshopper ladybird locust mayfly millipede mosquito scorpion silkworm spider termite woodlouse agrimony alfalfa amaranth angelica artichoke asparagus aubergine azalea bamboo basil bergamot bindweed blackthorn borage boxwood broccoli buckthorn camellia caraway cardamom chamomile chervil chicory cinnamon clematis coriander cornflower cranberry cumin cypress eucalyptus feverfew foxtail gardenia gentian ginger goldenrod gorse hellebore hibiscus hollyhock hornbeam horseradish hydrangea hyssop juniper knapweed kohlrabi lobelia lovage mandrake marjoram meadowsweet mistletoe mugwort nutmeg oleander oregano pansy paprika pennyroyal periwinkle plantain ragwort rosemary safflower saffron samphire sassafras shallot snapdragon spearmint sunflower tamarind tarragon toadflax valerian verbena watercress wisteria woodruff wormwood zucchini""".split()
@@ -83,24 +84,28 @@ def build(world,ids,tk,kind,enc=None):
     assert kind in KINDS,kind;ids=np.array(ids,dtype=np.int64,copy=True);ch=world['chunks'];nch=len(ids)//CH;t=_tok(tk);info=dict(kind=kind,changed_tokens=0,sentences=0,rare_fit=0)
     if kind=='X1':return ids,info
     ap,miss,tot=LP.answer_positions(world,tk,nch);assert miss==0;T=tables(world,ids,tk,enc);info['tables']=T;seed=world['seed'];real=ids.copy()
-    NFP=newframe_pools(tk) if kind in ('XF','XM') else None
+    NFP=newframe_pools(tk) if kind in ('XF','XM','XL','XK') else None
     sep=set(t('\n\n'));bg=[]
     for k in range(nch):
         m=np.ones(CH,bool)
         for x in ch[k]['sents']:m[int(x['start']):int(x['end'])]=False
         c=real[k*CH:(k+1)*CH];bg.append(np.asarray([int(v) for v in c[m] if int(v) not in sep],np.int64))
     for k in range(nch):
+        frame_of={int(x['fact']):int(x['frame']) for x in ch[k]['sents']}
         for d in ap[k]:
             f=int(d['fact']);a,b=d['span'];base=k*CH;info['sentences']+=1
             def put(pos,word):
                 lead=pos[0]!=a;v=_fit(t,word,len(pos),lead)
                 if len(pos)!=2 or not lead:info['rare_fit']+=1
                 for p_,v_ in zip(pos,v):ids[base+p_]=v_
-            if kind in ('XN','XM'):assert T['noun2_name'] is not None,('too few nouns for the second set',T['pool_sizes']);put(d['name'],T['noun2_name'][f]);put(d['place'],T['noun2_place'][f])
-            if kind in ('X2','XF'):put(d['name'],T['noun_name'][f]);put(d['place'],T['noun_place'][f])
-            if kind in ('XF','XM'):
+            if kind in ('XN','XM','XK'):assert T['noun2_name'] is not None,('too few nouns for the second set',T['pool_sizes']);put(d['name'],T['noun2_name'][f]);put(d['place'],T['noun2_place'][f])
+            if kind in ('X2','XF','XL'):put(d['name'],T['noun_name'][f]);put(d['place'],T['noun_place'][f])
+            if kind in ('XF','XM','XL','XK'):
                 s1,s2=sorted([list(d['name']),list(d['place'])]);need=(s1[0]-a,s2[0]-s1[-1]-1,b-s2[-1]-1);r=random.Random(f'E59forminfo|frame|{seed}|{k}|{f}');parts=[]
-                for nm_,L_ in zip(('pre','mid','post'),need):assert NFP[nm_].get(L_),('no new-frame phrase of this length',nm_,L_,k,f);parts.append(r.choice(NFP[nm_][L_]))
+                for nm_,L_ in zip(('pre','mid','post'),need):
+                    assert NFP[nm_].get(L_),('no new-frame phrase of this length',nm_,L_,k,f)
+                    if kind in ('XL','XK'):parts.append(random.Random(f'E59forminfo|bank|{frame_of[f]}|{nm_}|{L_}').choice(NFP[nm_][L_]))      # fixed bank: the same writing frame gets the same new frame
+                    else:parts.append(r.choice(NFP[nm_][L_]))
                 for p_,v_ in zip(range(a,s1[0]),parts[0][1]):ids[base+p_]=v_
                 for p_,v_ in zip(range(s1[-1]+1,s2[0]),parts[1][1]):ids[base+p_]=v_
                 for p_,v_ in zip(range(s2[-1]+1,b),parts[2][1]):ids[base+p_]=v_
@@ -137,6 +142,16 @@ def selftest(seed=231):
         if kind=='XN':assert np.array_equal(alt[~isent],out['X2'][~isent]) and (alt[isent]!=out['X2'][isent]).mean()>0.99 and not set(alt[isent].tolist())&(ent|set(out['X2'][isent].tolist())),'XN: the frames of X2, new nouns sharing no token with the first set'
         if kind=='XF':assert np.array_equal(alt[isent],out['X2'][isent]) and (alt[insent&~isent]!=ids[insent&~isent]).mean()>0.9,'XF: the nouns of X2, new frames'
         if kind=='XM':assert np.array_equal(alt[isent],out['XN'][isent]) and np.array_equal(alt[insent&~isent],out['XF'][insent&~isent]),'XM = new nouns of XN in the new frames of XF'
+        if kind=='XL':
+            assert np.array_equal(alt[isent],out['X2'][isent]) and (alt[insent&~isent]!=ids[insent&~isent]).mean()>0.9,'XL: the nouns of X2, new frames'
+            bank={}      # fixed bank: one new frame (pre / mid / post tokens) per (writing frame, slot lengths), across chunks and facts
+            for k in range(nch):
+                fo={int(x['fact']):int(x['frame']) for x in ch[k]['sents']}
+                for d in ap[k]:
+                    a,b=d['span'];s1,s2=sorted([list(d['name']),list(d['place'])]);key=(fo[int(d['fact'])],s1[0]-a,s2[0]-s1[-1]-1,b-s2[-1]-1);base=k*CH
+                    val=(tuple(alt[base+a:base+s1[0]]),tuple(alt[base+s1[-1]+1:base+s2[0]]),tuple(alt[base+s2[-1]+1:base+b]));assert bank.setdefault(key,val)==val,('XL: the same writing frame must get the same new frame',key)
+            assert len(bank)<len([1 for k in range(nch) for d in ap[k]]),'XL: the bank must repeat'
+        if kind=='XK':assert np.array_equal(alt[isent],out['XN'][isent]) and np.array_equal(alt[insent&~isent],out['XL'][insent&~isent]),'XK = new nouns of XN in the fixed frames of XL'
         if kind in ('X2','X4'):
             seen={}
             for k in range(nch):

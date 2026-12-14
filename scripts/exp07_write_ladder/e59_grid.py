@@ -25,10 +25,10 @@ HERE=pathlib.Path(__file__).resolve().parent;ROOT=HERE.parents[1]
 for p in (HERE,HERE/'e57',ROOT/'scripts/exp04_what_ttt_retains',ROOT/'scripts/exp05_write_dynamics'):sys.path.insert(0,str(p))
 CH=1024;NW=8;WIN=NW*CH;NREAD=16
 LEVELS=('V0','V1','V2','V3','V4')
-XKINDS=('X1','X2','X3','X4','X5')      # job 1374 (E59 [S0303-FORMINFO-R1]): V2 with the clean base stream computed on an ALTERED token stream (e59_forminfo.py); X1 = the real stream = V2
+XKINDS=('X1','X2','X3','X4','X5','XL')      # job 1374 (E59 [S0303-FORMINFO-R1]): V2 with the clean base stream computed on an ALTERED token stream (e59_forminfo.py); X1 = the real stream = V2
 CELLS=tuple(v+l for l in 'FS' for v in LEVELS+XKINDS)
 DEFAULT_CELLS='V1F,V2F,V3F,V4F,V0S,V2S,V4S'
-BASE_OF={'V0':'N','V1':'N','V2':'C','V3':'C','V4':'N','X1':'C','X2':'C','X3':'C','X4':'C','X5':'C'}
+BASE_OF={'V0':'N','V1':'N','V2':'C','V3':'C','V4':'N','X1':'C','X2':'C','X3':'C','X4':'C','X5':'C','XL':'C'}      # XL (job 1387): the X2 nouns in the fixed ledger frames of e59_forminfo
 
 # ---------------------------------------------------------------- masks (numpy only)
 def blocks(chunk):
