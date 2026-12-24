@@ -68,7 +68,9 @@ def run(a):
         """once per process: natural record of the stream (weight independent) and the jitted masked suffix forward"""
         if 'rec' in SH:return
         import s3
-        t0=time.monotonic();Kh,Vh,_=L.record(ids0[:NCH*CH]);SH['rec']={'real':(Kh,Vh)};lg(f'  viscross: natural K,V recorded {time.monotonic()-t0:.0f}s')
+        t0=time.monotonic()
+        with L.rt.mesh:Kh,Vh,_=L.record(ids0[:NCH*CH])      # 1399 smoke 12/24: the NOTTT path has no engine mesh context around it (with_sharding_constraint needs a mesh); inside run_stream the extra mesh context is a no-op
+        SH['rec']={'real':(Kh,Vh)};lg(f'  viscross: natural K,V recorded {time.monotonic()-t0:.0f}s')
         S3SUF=s3.S3SUF
         @eqx.filter_jit
         def mfwd(m,st,c,pref_,kmask):
