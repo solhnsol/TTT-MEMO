@@ -4,9 +4,10 @@ WRITE arms (Hans: W0 / NAT / ISO1 / own-earlier-mentions-hidden):
   W0S   no update; the reader below runs on the base weights (online NLL and the visibility reads of W0);
   NAT   e59_qwen_run NAT (natural carried KV, loss = whole chunk);
   POWN  NEW: the P-type ladder arm with the e59_hidearms 'SAME' keep (the sentence rows cannot see the earlier mentions of their OWN fact in the window; everything else natural; carried KV natural; loss = whole chunk) = the E2E P-type counterpart of 'V1F' (the visibility cross of job 1399 used P-type masks too);
+  P1s   the ladder P1s arm (C0 keep: every earlier fact sentence hidden from the sentence rows; added 12/25 Hans "추천대로" = 5 write conditions);
   ISO1  the ladder ISO1 arm (16 read-fact sentences as isolated rows).
 READER (new; identical for every arm): a separate natural chain (inner.DetachedWriter, the model's own attention over the carried window) advanced at every chunk with the weights right BEFORE that chunk's update (hook on Fixed.step; W0S: base weights). Per chunk: NLL of every token (online NLL, unmasked). At every 8th chunk k = 7, 15, ...: the same chunk again with the OWN keep (the sentence rows of fact f do not see the window keys of fact f's earlier sentences) -> visible (ORIG) / hidden (OWN) place NLL of the 16 read facts, D_own = OWN - ORIG.
-  python3 e60_xmodel.py <e59_qwen_run args: --model-id M --world-seed S --cell u12_k32 --fast fullmlp --lora-layers N --step-norm T --window-chunks W --reads 1,8,16,32,64,128 --readout-dtype fp32 --tail-len 8192> --arms W0S,NAT,POWN,ISO1 --out O | --selftest"""
+  python3 e60_xmodel.py <e59_qwen_run args: --model-id M --world-seed S --cell u12_k32 --fast fullmlp --lora-layers N --step-norm T --window-chunks W --reads 1,8,16,32,64,128 --readout-dtype fp32 --tail-len 8192> --arms W0S,NAT,POWN,P1s,ISO1 --out O | --selftest"""
 import sys,os,json,math,time
 from pathlib import Path
 HERE=Path(__file__).resolve().parent;ROOT=HERE.parents[1]
@@ -103,16 +104,16 @@ def selftest():
     print('own_keep brute-force check ok',flush=True)
     E=install();td=Path(tempfile.mkdtemp());sys.argv=[sys.argv[0]]
     base=['--tiny','--device','cpu','--max-chunks','9','--chunk','1024','--reads','1,9','--tail-len','256','--readout-batch','16','--threads','8','--lora-layers','2','--world-seed','231','--cell','u12_k32','--lr','1e-2','--rerun','--step-norm','0.25','--window-chunks','8','--fast','fullmlp']
-    a=E.parser().parse_args(base+['--out',str(td),'--arms','W0S,NAT,POWN,ISO1']);torch.manual_seed(0);E.run(a)
-    X={x:json.load(open(td/f'xmodel_{x}_s231.json')) for x in ('W0S','NAT','POWN','ISO1')};Z={x:np.load(td/f'xmodel_onlinenll_{x}_s231.npz') for x in X};J={x:json.load(open(td/f'e59q_{x}_s231.json')) for x in X}
+    a=E.parser().parse_args(base+['--out',str(td),'--arms','W0S,NAT,POWN,P1s,ISO1']);torch.manual_seed(0);E.run(a)
+    X={x:json.load(open(td/f'xmodel_{x}_s231.json')) for x in ('W0S','NAT','POWN','P1s','ISO1')};Z={x:np.load(td/f'xmodel_onlinenll_{x}_s231.npz') for x in X};J={x:json.load(open(td/f'e59q_{x}_s231.json')) for x in X}
     for x in X:
         assert X[x]['read_points']==[7] and X[x]['reads']['7']['window_chunks']==7,x;v=Z[x]['valid'][0]
         assert np.abs(Z[x]['nll'][0][v]-Z['W0S']['nll'][0][v]).max()<1e-4,('chunk 0 = base weights',x)
         o=np.asarray(X[x]['reads']['7']['ORIG']['place']);w_=np.asarray(X[x]['reads']['7']['OWN']['place']);assert np.abs(o-w_).max()>1e-6,('OWN must differ from ORIG',x)
         assert len(J[x]['steps'])==(0 if x=='W0S' else 9),(x,len(J[x]['steps']))
-    for x in ('NAT','POWN','ISO1'):assert np.abs(Z[x]['nll'][1:]-Z['W0S']['nll'][1:]).max()>1e-5,('later chunks must differ from W0',x)
+    for x in ('NAT','POWN','P1s','ISO1'):assert np.abs(Z[x]['nll'][1:]-Z['W0S']['nll'][1:]).max()>1e-5,('later chunks must differ from W0',x)
     ce=np.asarray([s_['ce'] for s_ in J['NAT']['steps']]);rn=np.asarray([Z['NAT']['nll'][k][Z['NAT']['valid'][k]].mean() for k in range(9)]);d=np.abs(ce-rn).max();assert d<1e-3,('NAT reader vs write CE',d)
-    print(f'e60_xmodel selftest ok (tiny Qwen, U12 world 231, 9 chunks: 4 arms, reader = pre-update weights (NAT reader vs write CE max {d:.1e}), chunk 0 = W0, OWN != ORIG)',td,flush=True)
+    print(f'e60_xmodel selftest ok (tiny Qwen, U12 world 231, 9 chunks: 5 arms, reader = pre-update weights (NAT reader vs write CE max {d:.1e}), chunk 0 = W0, OWN != ORIG)',td,flush=True)
 if __name__=='__main__':
     if '--selftest' in sys.argv:selftest()
     else:
