@@ -21,7 +21,7 @@ from functools import partial
 import ttt.models.ttt_layer as TL
 from ttt.models.model import ModelConfig,CausalLM,CONFIGS
 from ttt.infra.checkpoint import StreamingCheckpointer
-HUB=pathlib.Path.home()/'.cache/huggingface/hub';MID='models--Test-Time-Training--ttt-linear-1.3b-pile-8k';CHM=1280;MB=16;NMAX=128*1280+8192+16;ROWT=48;ROWM={}
+HUB=pathlib.Path.home()/'.cache/huggingface/hub';MID='models--Test-Time-Training--ttt-linear-1.3b-pile-8k';CHM=1280;MB=16;NMAX=128*1280+8192+64;ROWT=64;ROWM={}
 def log(*x):print(*x,flush=True)
 def ttt_with_final(self,XQ,XK,XV,eta,input_ids):
     """= ttt_layer.TTTBase.ttt (official, 12/28 checkout) + the final scan carry returned and sown"""
