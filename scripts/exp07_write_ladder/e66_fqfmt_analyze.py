@@ -18,7 +18,7 @@ def ci(v):
     h=stats.t.ppf(.975,n-1)*v.std(ddof=1)/np.sqrt(n);return f'{m:7.3f} [{m-h:6.3f},{m+h:6.3f}] {int(max((v>0).sum(),(v<0).sum()))}/{n}'
 def lse(x,ax=-1):m=x.max(ax,keepdims=True);return (m+np.log(np.exp(x-m).sum(ax,keepdims=True))).squeeze(ax)
 FMT={'R1':lambda q:q['fmt']=='R1','EXid':lambda q:q['fmt']=='EX' and q['ident'],'EXall':lambda q:q['fmt']=='EX','PA':lambda q:q['fmt']=='PA'}
-MEAS=['bind','bind_abs','fam','top1','rank','answer']
+MEAS=['bind','bind_abs','fam','top1','rank','answer','within','d_within']
 def perfact(Sb,Wb,cf):
     """Sb, Wb: (16 facts, 16 candidates) per-fact mean scores (NaN rows = no query); returns per-fact measures (NaN where undefined)"""
     D=Sb-Wb;out={k:np.full(16,np.nan) for k in MEAS}
@@ -27,7 +27,7 @@ def perfact(Sb,Wb,cf):
         qs=[q for q in range(16) if q!=p and p in cf[q][1:12] and not np.isnan(D[q]).any()]
         if not qs:continue
         out['bind'][p]=D[p,0]-np.mean([D[q,cf[q].index(p)] for q in qs]);out['bind_abs'][p]=Sb[p,0]-np.mean([Sb[q,cf[q].index(p)] for q in qs])
-        out['fam'][p]=D[p,1:12].mean()-D[p,12:16].mean();out['answer'][p]=-Sb[p,0]
+        out['fam'][p]=D[p,1:12].mean()-D[p,12:16].mean();out['answer'][p]=-Sb[p,0];out['within'][p]=lse(Sb[p,:12])-Sb[p,0];out['d_within'][p]=out['within'][p]-(lse(Wb[p,:12])-Wb[p,0])
     return out
 def load(D,seeds):
     R={}
@@ -50,7 +50,7 @@ def build(R):
                 for p in range(16):
                     if idx[p]:Sb[p]=S[idx[p]].mean(0);Wb[p]=W[idx[p]].mean(0)
                 m=perfact(Sb,Wb,cf);m['top1']=np.array([np.mean([float(S[i][:12].argmax()==0) for i in idx[p]]) if idx[p] else np.nan for p in range(16)]);m['top1_W0']=np.array([np.mean([float(W[i][:12].argmax()==0) for i in idx[p]]) if idx[p] else np.nan for p in range(16)])
-                m['rank']=np.array([np.mean([1+(S[i][1:12]>S[i][0]).sum() for i in idx[p]]) if idx[p] else np.nan for p in range(16)])
+                m['rank']=np.array([np.mean([1+(S[i][1:12]>S[i][0]).sum() for i in idx[p]]) if idx[p] else np.nan for p in range(16)]);m['rank_W0']=np.array([np.mean([1+(W[i][1:12]>W[i][0]).sum() for i in idx[p]]) if idx[p] else np.nan for p in range(16)]);m['d_rank']=m['rank']-m['rank_W0']
                 m['d_top1']=m['top1']-m['top1_W0'];m['n_rows']=np.array([len(idx[p]) for p in range(16)],float)
                 d=V.setdefault((arm,fm),{});[d.setdefault(k,np.full((len(seeds),16),np.nan)).__setitem__(si,v) for k,v in m.items()]
     return V,EV,seeds
@@ -107,7 +107,60 @@ def main(D,seeds,out):
             if (arm,fm) not in V:continue
             X=V[(arm,fm)]['bind'];sh=np.array([[EV[s][p] in ev216 and s not in (215,216) for p in range(16)] for s in seeds]);ns=np.array([[EV[s][p] not in ev216 and s not in (215,216) for p in range(16)] for s in seeds])
             pr(f'  {arm:5s} {fm:6s}: event in 215/216 {ci(units(np.where(sh,X,np.nan),seeds,EV,"event"))} | event not in 215/216 {ci(units(np.where(ns,X,np.nan),seeds,EV,"event"))}')
+    priority(V,EV,seeds,R)
     if out:open(out,'w').write('\n'.join(L)+'\n')
+def ci2(v):
+    v=np.asarray([x for x in v if x is not None and np.isfinite(x)],float);n=len(v)
+    if n<2:return '   -   '
+    m=v.mean();h=stats.t.ppf(.975,n-1)*v.std(ddof=1)/np.sqrt(n);return f'{m:+7.3f} [{m-h:+6.3f},{m+h:+6.3f}] +{int((v>0).sum())}/-{int((v<0).sum())} of {n}'
+def priority(V,EV,seeds,R):
+    """Hans 12/31 priority list. d_* = change vs W0 of the same rows; for every comparison A - B the per-fact difference is aggregated per world / event / w/o 215,216 (direction counts: worlds with + / with -)"""
+    FM=[f for f in ('R1','EXid','EXall','PA') if ('NAT',f) in V];MS=[('bind','matched Binding'),('d_top1','d top-1 vs W0'),('d_rank','d rank vs W0 (lower = better)'),('d_within','d Within-set NLL vs W0 (lower = better)')]
+    CMP=[('POWN','RANDM'),('POWN','OTHM'),('B768','NAT'),('B1024','NAT')]
+    pr('\n==== 7. PRIORITY (Hans 12/31) EXPLORATORY: pre-specified R1 tests and their verdicts are unchanged; this block is an evaluation-format sensitivity analysis. A - B per fact, then world (n 8, primary) / event / w/o 215,216; "+k/-m of n" = units with positive / negative difference')
+    for A,B in CMP:
+        for fm in FM:
+            if (A,fm) not in V or (B,fm) not in V:continue
+            pr(f'  {A}-{B} {fm}:')
+            for k,lab in MS:
+                X=V[(A,fm)][k]-V[(B,fm)][k];pr(f'    {lab:34s} '+' | '.join(f'{l} {ci2(units(X,seeds,EV,m))}' for m,l in MODES))
+    pr('\n==== 8. Intervention x format interaction: [(X - NAT)(format) - (X - NAT)(R1)], X = POWN, B768, B1024; format = PA (requested), EXid, EXall')
+    for X_ in ('POWN','B768','B1024'):
+        for fm in [f for f in ('PA','EXid','EXall') if f in FM]:
+            if (X_,fm) not in V or (X_,'R1') not in V:continue
+            pr(f'  ({X_}-NAT) x ({fm}-R1):')
+            for k,lab in MS:
+                Z=(V[(X_,fm)][k]-V[('NAT',fm)][k])-(V[(X_,'R1')][k]-V[('NAT','R1')][k]);pr(f'    {lab:34s} '+' | '.join(f'{l} {ci2(units(Z,seeds,EV,m))}' for m,l in MODES))
+    pr('\n==== 9. Same-fact subset: only facts that have rows in R1, EXid and PA (facts without an identifiable Exact prefix dropped from every format); same comparisons, matched Binding / d top-1')
+    mask=np.isfinite(V[('NAT','EXid')]['bind'])&np.isfinite(V[('NAT','R1')]['bind'])&np.isfinite(V[('NAT','PA')]['bind']) if all((('NAT',f) in V) for f in ('EXid','R1','PA')) else None
+    if mask is not None:
+        pr(f'  facts in the subset: {int(mask.sum())}/{mask.size} (per world {[int(x) for x in mask.sum(1)]})')
+        for A,B in CMP:
+            for fm in ('R1','EXid','PA'):
+                if (A,fm) not in V or (B,fm) not in V:continue
+                for k,lab in MS[:2]:
+                    X=np.where(mask,V[(A,fm)][k]-V[(B,fm)][k],np.nan);pr(f'  {A}-{B} {fm:5s} {lab:16s} '+' | '.join(f'{l} {ci2(units(X,seeds,EV,m))}' for m,l in MODES))
+        for X_ in ('POWN','B768','B1024'):
+            if (X_,'PA') in V:
+                Z=np.where(mask,(V[(X_,'PA')]['bind']-V[('NAT','PA')]['bind'])-(V[(X_,'R1')]['bind']-V[('NAT','R1')]['bind']),np.nan);pr(f'  ({X_}-NAT) x (PA-R1) bind, subset: '+' | '.join(f'{l} {ci2(units(Z,seeds,EV,m))}' for m,l in MODES))
+    lexical(R)
+def lexical(R):
+    """lexical overlap of each format's prefixes with the training sentences (all anchors of the fact in the world)"""
+    import re
+    WD=os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','..','experiments','exp07_write_ladder','fq','worlds_web','e2e');stop=set('question answer what who which did does the a an of in to is was for and by with on at as that this his her their it from be were are has had name s'.split())
+    cw=lambda t:{w for w in re.findall(r"[a-z0-9]+",t.lower())}-stop
+    def g4(t):
+        w=re.findall(r"[a-z0-9']+",t.lower());return {tuple(w[i:i+4]) for i in range(len(w)-3)}
+    acc=collections.defaultdict(lambda:collections.defaultdict(list))
+    for s,J in R.items():
+        INV={211+i:201+i for i in range(8)};W=json.load(open(f'{WD}/fq_{INV[s]}_cap3_VAR_w0.json'))
+        for q in J['queries']:
+            fa=W['facts'][q['fact']];an=[a['text'] for a in fa['anchors']];ua=set().union(*[cw(a) for a in an]);ug=set().union(*[g4(a) for a in an]);c=cw(q['prefix'])-cw(fa['gold']);gg=g4(q['prefix'])
+            lab=q['fmt'] if q['fmt']!='EX' else ('EXid' if q['ident'] else 'EXnotid')
+            acc[lab]['content words of the prefix found in some anchor of the fact (share)'].append(len(c&ua)/max(1,len(c)));acc[lab]['4-grams of the prefix found in some anchor (share)'].append(len(gg&ug)/max(1,len(gg)));acc[lab]['any shared 4-gram (share of queries)'].append(float(len(gg&ug)>0));acc[lab]['prefix content words'].append(len(c))
+    pr('\n==== 10. Lexical overlap of the prefixes with the training sentences of the same fact (answer words excluded; mean over queries of all worlds)')
+    for lab in ('R1','EXid','EXnotid','PA'):
+        if lab in acc:pr(f'  {lab:8s} n {len(next(iter(acc[lab].values()))):4d}: '+' | '.join(f'{k} {np.mean(v):.3f}' for k,v in acc[lab].items()))
 def selftest():
     import tempfile,random;rng=np.random.default_rng(0);T=tempfile.mkdtemp();seeds=list(range(211,219))
     for s in seeds:
@@ -116,11 +169,11 @@ def selftest():
             r=random.Random(f"kvpos2|{s}|{f}");oth=[h for h in range(16) if h!=f];r.shuffle(oth);cf.append([f]+oth[:11])
         qs=[]
         for f in range(16):
-            qs.append(dict(fact=f,fmt='R1',ident=True,event=f'e{(f+s)%20}'))
-            for k in range(4):qs.append(dict(fact=f,fmt='EX',ident=bool(k%2),event=f'e{(f+s)%20}'))
-            for k in range(4):qs.append(dict(fact=f,fmt='PA',ident=True,event=f'e{(f+s)%20}'))
+            qs.append(dict(fact=f,fmt='R1',ident=True,prefix='q',event=f'e{(f+s)%20}'))
+            for k in range(4):qs.append(dict(fact=f,fmt='EX',ident=bool(k%2),prefix='q',event=f'e{(f+s)%20}'))
+            for k in range(4):qs.append(dict(fact=f,fmt='PA',ident=True,prefix='q',event=f'e{(f+s)%20}'))
         W=rng.normal(-20,2,(len(qs),16));sc={'W0':W.tolist()}
-        for arm,b in (('NAT',0.),('ISO1',2.)):
+        for arm,b in (('NAT',0.),('ISO1',2.),('POWN',1.),('RANDM',0.),('OTHM',0.),('B768',.5),('B1024',.5)):
             S=W+rng.normal(0,.3,W.shape);S[:,0]+=b;sc[arm]=S.tolist()
         json.dump(dict(seed=s,queries=qs,cand_fact=cf,scores=sc,sources={'NAT':dict(r1orig_vs_stored_dS1_maxabs=0.0)}),open(f'{T}/fqfmt_s{s}.json','w'))
     main(T,seeds,None)
