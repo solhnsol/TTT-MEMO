@@ -29,7 +29,7 @@ def load():
 def blocks(J,m,X,P,v,e,rd):
     """-> dict fmt -> (S rows, W rows, golds, persons, annotations per row)"""
     A=m['A'];own=lambda X_:0 if X_==A else 1;gold=lambda X_:own(X_) if v=='orig' else 1-own(X_);out={}
-    exq=[(i,q) for i,q in enumerate(m['queries']) if q['fmt']=='EX' and q['chunk']<e];ann=X['annotations'][TOK][str(e)]
+    exq=[(i,q) for i,q in enumerate(m['queries']) if q['fmt']=='EX' and q['chunk']<e];ann=J['annotations'][str(e)] if (MODEL!='e2e' and isinstance(J.get('annotations'),dict) and str(e) in J['annotations']) else X['annotations'][TOK][str(e)]
     exann={d['query_index']:d for d in ann['EX']}
     if MODEL=='e2e':
         sc=J['scores'][v][str(e)];S=np.asarray(sc[rd]);W=np.asarray(sc['W0_KVON'] if rd=='KVON' else J['scores']['W0']['KVOFF'])
